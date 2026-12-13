@@ -307,6 +307,55 @@ func TestBackfillTitles(t *testing.T) {
 	}
 }
 
+func TestDuplicates(t *testing.T) {
+	st, _ := seed(t)
+	ctx := context.Background()
+
+	// Two different files with the same content hash.
+	if _, err := st.db.ExecContext(ctx, `UPDATE books SET content_hash = 'aaa' WHERE rel_path IN ('war.fb2','anna.fb2')`); err != nil {
+		t.Fatal(err)
+	}
+	// A metadata duplicate: same title and author.
+	if err := st.WriteBooks(ctx, []BookRecord{{
+		RootID: 1, RelPath: "idiot-copy.fb2", Size: 100, MTime: 1, ScanID: 1,
+		Title: "Идиот", Year: "1869", Lang: "en",
+		Authors: []string{"Фёдор Достоевский"}, Genres: []string{"prose_classic"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	page, err := st.Duplicates(ctx, "hash", 20, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.Groups != 1 || len(page.Items) != 1 {
+		t.Fatalf("hash groups = %+v", page)
+	}
+	if page.Items[0].Count != 2 || page.Items[0].Wasted != 200 {
+		t.Errorf("hash group = %+v", page.Items[0])
+	}
+	if len(page.Items[0].Books) != 2 || page.Items[0].Books[0].Title == "" {
+		t.Errorf("hash books = %+v", page.Items[0].Books)
+	}
+	if page.Total != 2 || page.Hashed != 0 {
+		t.Errorf("progress = %d/%d, want 0/2 (only size collisions are hashed)", page.Hashed, page.Total)
+	}
+
+	page, err = st.Duplicates(ctx, "meta", 20, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.Groups != 1 || len(page.Items) != 1 {
+		t.Fatalf("meta groups = %+v", page)
+	}
+	if page.Items[0].Count != 2 || page.Items[0].Title != "Идиот" {
+		t.Errorf("meta group = %+v", page.Items[0])
+	}
+	if page.Items[0].Wasted != 100 {
+		t.Errorf("meta wasted = %d, want 100", page.Items[0].Wasted)
+	}
+}
+
 func TestBackfillYears(t *testing.T) {
 	st, _ := seed(t)
 	ctx := context.Background()

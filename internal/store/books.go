@@ -18,11 +18,12 @@ type FileMeta struct {
 	Size   int64
 	MTime  int64
 	Status int
+	Hash   string
 }
 
 // Snapshot returns the current fingerprint of every book.
 func (s *Store) Snapshot(ctx context.Context) (map[FileKey]FileMeta, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, root_id, rel_path, size, mtime_ns, status FROM books`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, root_id, rel_path, size, mtime_ns, status, coalesce(content_hash,'') FROM books`)
 	if err != nil {
 		return nil, err
 	}
@@ -32,7 +33,7 @@ func (s *Store) Snapshot(ctx context.Context) (map[FileKey]FileMeta, error) {
 	for rows.Next() {
 		var key FileKey
 		var meta FileMeta
-		if err := rows.Scan(&meta.ID, &key.RootID, &key.RelPath, &meta.Size, &meta.MTime, &meta.Status); err != nil {
+		if err := rows.Scan(&meta.ID, &key.RootID, &key.RelPath, &meta.Size, &meta.MTime, &meta.Status, &meta.Hash); err != nil {
 			return nil, err
 		}
 		out[key] = meta

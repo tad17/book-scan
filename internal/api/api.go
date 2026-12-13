@@ -89,6 +89,8 @@ func New(opts Options) *fiber.App {
 	api.Post("/books/:id/tags", h.addTag)
 	api.Delete("/books/:id/tags/:tagId", h.removeTag)
 	api.Get("/facets", h.facets)
+	api.Get("/duplicates", h.duplicates)
+	api.Get("/hashes", h.hashes)
 
 	// Unknown /api routes must not fall through to the SPA shell.
 	api.Use(func(c fiber.Ctx) error {
@@ -390,6 +392,25 @@ func (h *handlers) facets(c fiber.Ctx) error {
 	return c.JSON(facets)
 }
 
+func (h *handlers) duplicates(c fiber.Ctx) error {
+	limit, _ := strconv.Atoi(c.Query("limit", "20"))
+	offset, _ := strconv.Atoi(c.Query("offset", "0"))
+
+	page, err := h.store.Duplicates(c.Context(), c.Query("mode", "hash"), limit, offset)
+	if err != nil {
+		return err
+	}
+	return c.JSON(page)
+}
+
+func (h *handlers) hashes(c fiber.Ctx) error {
+	hashed, total, err := h.store.HashProgress(c.Context())
+	if err != nil {
+		return err
+	}
+	return c.JSON(fiber.Map{"hashed": hashed, "total": total})
+}
+
 func (h *handlers) book(c fiber.Ctx) error {
 	id, err := strconv.ParseInt(c.Params("id"), 10, 64)
 	if err != nil {
@@ -603,11 +624,9 @@ func sendAsset(c fiber.Ctx, name string, data []byte) error {
 		}
 	}
 	c.Set("Content-Type", ctype)
-	if path.Ext(name) != ".html" {
-		c.Set("Cache-Control", "public, max-age=300")
-	} else {
-		c.Set("Cache-Control", "no-cache")
-	}
+	// The UI is embedded and updated with the binary. A long browser cache
+	// would show stale JS/CSS after an upgrade, so always revalidate.
+	c.Set("Cache-Control", "no-cache")
 	return c.Send(data)
 }
 

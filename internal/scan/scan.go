@@ -383,7 +383,24 @@ func (r *Runner) pipeline(ctx context.Context, job *Job, roots []store.Root, req
 		}
 	}()
 
-	walked, walkErrs := r.walk(ctx, job, roots, snapshot, req.Full, files, results)
+	// Only files that share a size with another book can have an exact copy.
+	// Hashing unique sizes would read the whole library for nothing.
+	dupSizes := map[int64]bool{}
+	if req.Hash {
+		sizes := make(map[int64]int, len(snapshot))
+		for _, meta := range snapshot {
+			if meta.Status == 0 && meta.Size > 0 {
+				sizes[meta.Size]++
+			}
+		}
+		for size, n := range sizes {
+			if n > 1 {
+				dupSizes[size] = true
+			}
+		}
+	}
+
+	walked, walkErrs := r.walk(ctx, job, roots, snapshot, req.Full, req.Hash, dupSizes, files, results)
 	close(files)
 	workers.Wait()
 	close(results)
@@ -426,7 +443,7 @@ func (r *Runner) pipeline(ctx context.Context, job *Job, roots []store.Root, req
 // walk sends every .fb2 file that needs parsing to the pool and every unchanged
 // file straight to the writer. It returns the roots that were walked
 // successfully, so missing-file detection never touches an offline root.
-func (r *Runner) walk(ctx context.Context, job *Job, roots []store.Root, snapshot map[store.FileKey]store.FileMeta, full bool, files chan<- fileJob, results chan<- result) ([]int64, []error) {
+func (r *Runner) walk(ctx context.Context, job *Job, roots []store.Root, snapshot map[store.FileKey]store.FileMeta, full, reqHash bool, dupSizes map[int64]bool, files chan<- fileJob, results chan<- result) ([]int64, []error) {
 	var walked []int64
 	var errs []error
 
@@ -436,7 +453,7 @@ func (r *Runner) walk(ctx context.Context, job *Job, roots []store.Root, snapsho
 		}
 		job.touchRoot(root.Path)
 
-		if err := r.walkRoot(ctx, job, root, snapshot, full, files, results); err != nil {
+		if err := r.walkRoot(ctx, job, root, snapshot, full, reqHash, dupSizes, files, results); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", root.Path, err))
 			continue
 		}
@@ -445,7 +462,7 @@ func (r *Runner) walk(ctx context.Context, job *Job, roots []store.Root, snapsho
 	return walked, errs
 }
 
-func (r *Runner) walkRoot(ctx context.Context, job *Job, root store.Root, snapshot map[store.FileKey]store.FileMeta, full bool, files chan<- fileJob, results chan<- result) error {
+func (r *Runner) walkRoot(ctx context.Context, job *Job, root store.Root, snapshot map[store.FileKey]store.FileMeta, full, reqHash bool, dupSizes map[int64]bool, files chan<- fileJob, results chan<- result) error {
 	info, err := os.Stat(root.Path)
 	if err != nil {
 		return err
@@ -487,9 +504,10 @@ func (r *Runner) walkRoot(ctx context.Context, job *Job, root store.Root, snapsh
 		rel = filepath.ToSlash(rel)
 
 		meta, existed := snapshot[store.FileKey{RootID: root.ID, RelPath: rel}]
-		// Unchanged files are skipped, except ones that failed to parse: a
-		// parser fix should heal them on the next incremental scan.
-		if !full && existed && meta.Status == 0 && meta.Size == info.Size() && meta.MTime == info.ModTime().UnixNano() {
+		// Unchanged files are skipped, except ones that failed to parse and
+		// ones that still need a content hash for duplicate detection.
+		needHash := reqHash && meta.Hash == "" && dupSizes[meta.Size]
+		if !full && existed && meta.Status == 0 && meta.Size == info.Size() && meta.MTime == info.ModTime().UnixNano() && !needHash {
 			job.seen(rel, 0)
 			job.add(store.Counts{Skipped: 1})
 			return send(ctx, results, result{skipID: meta.ID})

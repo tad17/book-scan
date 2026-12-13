@@ -319,6 +319,56 @@
     font-size: 0.85em;
   }
 
+  /* ---- duplicates ---- */
+  .dup-list {
+    display: grid;
+  }
+
+  .dup-list li {
+    display: grid;
+    grid-template-columns: 3.25rem minmax(0, 1fr) auto;
+    gap: var(--space-3);
+    align-items: center;
+    padding-block: 0.45rem;
+    border-bottom: 1px dashed var(--line);
+  }
+
+  .dup-list li:last-child {
+    border-bottom: 0;
+  }
+
+  .dup-thumb {
+    position: relative;
+    width: 3.25rem;
+    aspect-ratio: 2 / 3;
+    border-radius: 0.3rem;
+    background: linear-gradient(155deg, oklch(46% 0.12 var(--h, 30)), oklch(23% 0.07 calc(var(--h, 30) + 45)));
+    overflow: hidden;
+  }
+
+  .dup-thumb img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+
+  .dup-meta {
+    display: grid;
+    gap: 0.1rem;
+    min-width: 0;
+  }
+
+  .dup-meta a {
+    font-size: var(--text-sm);
+    font-weight: 600;
+  }
+
+  .dup-meta small {
+    overflow-wrap: anywhere;
+  }
+
   /* ---- dialog ---- */
   dialog {
     width: min(52rem, calc(100vw - 2rem));

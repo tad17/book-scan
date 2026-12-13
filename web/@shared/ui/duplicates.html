@@ -1,0 +1,204 @@
+<!doctype dhtml lib>
+
+<script>
+  import { getJSON, postJSON } from 'api'
+  import { num, bytes, plural } from 'format'
+</script>
+
+<section :is="duplicates-app">
+
+  <form class="toolbar" :onsubmit="apply">
+    <div class="row">
+      <select name="mode" :onchange="apply" aria-label="Тип дублей">
+        <option value="hash" selected="{ mode === 'hash' }">Точные копии (sha256)</option>
+        <option value="meta" selected="{ mode === 'meta' }">Похожие по названию и автору</option>
+      </select>
+      <button class="button" type="submit">Показать</button>
+      <small class="muted" :if="hashed < total">хеши: { hashedText } из { totalText }</small>
+    </div>
+  </form>
+
+  <progress :if="hashed < total" value="{ hashPercent }" max="100"></progress>
+
+  <div class="catalog-head">
+    <p class="muted">{ groupsText }</p>
+    <small class="muted" :if="wasted">{ wastedLabel }</small>
+  </div>
+
+  <div class="empty" :if="!groups.length && !loading">
+    <h3>{ mode === 'hash' ? 'Точных копий не найдено' : 'Похожих книг не найдено' }</h3>
+    <p :if="mode === 'hash' && hashed < total">
+      Хеши ещё считаются ({ hashPercent }%). Страница обновится сама, когда закончится.
+    </p>
+    <p :else>В библиотеке нет групп с одинаковыми файлами.</p>
+  </div>
+
+  <article class="panel" :each="g in groups">
+    <header>
+      <h2>{ g.title }</h2>
+      <small class="muted">{ g.count } копий · { g.totalSizeText } · лишнего { g.wastedText }</small>
+    </header>
+
+    <ul class="dup-list">
+      <li :each="b in g.books">
+        <div class="dup-thumb" --h="{ b.hue }">
+          <img :if="b.hasCover" src="{ '/api/books/' + b.id + '/cover?w=120' }"
+            alt="" loading="lazy" decoding="async">
+        </div>
+        <div class="dup-meta">
+          <a href="{ '/book/?id=' + b.id }">{ b.title }</a>
+          <small class="muted" :if="b.authorsText">{ b.authorsText }</small>
+          <small class="muted">{ b.relPath } · { b.sizeText }</small>
+        </div>
+        <button class="button small ghost" type="button" :onclick="openFolder(b)">Папка</button>
+      </li>
+    </ul>
+  </article>
+
+  <p :if="next">
+    <button class="button ghost" type="button" :onclick="more" :disabled="loading">
+      { loading ? 'Загружаю…' : 'Показать ещё' }
+    </button>
+  </p>
+
+  <p class="error" :if="error">{ error }</p>
+
+  <script>
+    const mapBook = b => ({
+      ...b,
+      authorsText: (b.authors ?? []).join(', '),
+      sizeText: bytes(b.size),
+    })
+
+    const mapGroup = g => ({
+      ...g,
+      totalSizeText: bytes(g.totalSize),
+      wastedText: bytes(g.wasted),
+      books: (g.books ?? []).map(mapBook),
+    })
+
+    this.mode = 'hash'
+    this.groups = []
+    this.groupsTotal = 0
+    this.groupsText = ''
+    this.wasted = 0
+    this.wastedText = ''
+    this.wastedLabel = ''
+    this.hashed = 0
+    this.total = 0
+    this.hashedText = '0'
+    this.totalText = '0'
+    this.hashPercent = 0
+    this.next = 0
+    this.loading = false
+    this.error = ''
+    this.poller = null
+
+    async mounted() {
+      const params = new URLSearchParams(location.search)
+      this.mode = params.get('mode') === 'meta' ? 'meta' : 'hash'
+      this.update({ mode: this.mode })
+      await this.load(true)
+      this.watchHashes()
+    }
+
+    watchHashes() {
+      if (this.hashed >= this.total) return
+      this.poller = setInterval(() => this.refreshHashes(), 4000)
+    }
+
+    async refreshHashes() {
+      try {
+        const p = await getJSON('/api/hashes')
+        this.update({
+          hashed: p.hashed ?? 0,
+          total: p.total ?? 0,
+          hashedText: num(p.hashed ?? 0),
+          totalText: num(p.total ?? 0),
+          hashPercent: p.total ? Math.round((p.hashed / p.total) * 100) : 0,
+        })
+        if (p.hashed >= p.total) {
+          clearInterval(this.poller)
+          this.poller = null
+          await this.load(true)
+        }
+      } catch {}
+    }
+
+    async apply(event) {
+      event?.preventDefault?.()
+      const data = new FormData(this.root.querySelector('form'))
+      const mode = (data.get('mode') ?? 'hash').toString()
+      this.update({ mode })
+      await this.load(true)
+    }
+
+    async load(reset) {
+      const seq = (this.seq ?? 0) + 1
+      this.seq = seq
+      if (reset) {
+        this.update({
+          loading: true,
+          error: '',
+          groups: [],
+          groupsText: 'Считаю группы…',
+          wasted: 0,
+          wastedText: '',
+          wastedLabel: '',
+        })
+      } else {
+        this.update({ loading: true, error: '' })
+      }
+
+      try {
+        const offset = reset ? 0 : this.next
+        const page = await getJSON(`/api/duplicates?mode=${this.mode}&limit=20&offset=${offset}`)
+        if (this.seq !== seq) return
+
+        const items = (page.items ?? []).map(mapGroup)
+        const groups = reset ? items : [...this.groups, ...items]
+        const wasted = page.wasted ?? 0
+
+        this.update({
+          groups,
+          groupsTotal: page.groups ?? 0,
+          groupsText: `${num(page.groups ?? 0)} ${plural(page.groups ?? 0, 'группа', 'группы', 'групп')} дублей`,
+          wasted,
+          wastedText: bytes(wasted),
+          wastedLabel: this.mode === 'hash'
+            ? 'можно освободить ' + bytes(wasted)
+            : 'в группах ' + bytes(wasted),
+          hashed: page.hashed ?? 0,
+          total: page.total ?? 0,
+          hashedText: num(page.hashed ?? 0),
+          totalText: num(page.total ?? 0),
+          hashPercent: page.total ? Math.round(((page.hashed ?? 0) / page.total) * 100) : 0,
+          next: page.next ?? 0,
+          loading: false,
+        })
+
+        if (reset) {
+          const url = '/duplicates/' + (this.mode === 'meta' ? '?mode=meta' : '')
+          history.replaceState(null, '', url)
+        }
+      } catch (e) {
+        if (this.seq !== seq) return
+        this.update({ loading: false, error: 'Не удалось загрузить дубли: ' + e.message })
+      }
+    }
+
+    async more() {
+      if (!this.next || this.loading) return
+      await this.load(false)
+    }
+
+    async openFolder(brief) {
+      try {
+        await postJSON('/api/books/' + brief.id + '/open', { folder: true })
+      } catch (e) {
+        this.update({ error: 'Не удалось открыть папку: ' + e.message })
+      }
+    }
+  </script>
+
+</section>

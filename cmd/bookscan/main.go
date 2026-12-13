@@ -224,7 +224,8 @@ func scanCommand(args []string) error {
 	configPath := fs.String("config", "", "path to book-scan.yaml")
 	dbPath := fs.String("db", "", "SQLite database path")
 	full := fs.Bool("full", false, "re-parse unchanged files")
-	hash := fs.Bool("hash", false, "compute sha256")
+	hash := fs.Bool("hash", false, "compute sha256 for books that do not have it yet")
+	workers := fs.Int("workers", 0, "parse/hash workers (0 = config)")
 	fs.Usage = func() {
 		fmt.Fprintln(os.Stderr, "Usage: bookscan scan [flags] [dir...]")
 		fs.PrintDefaults()
@@ -237,6 +238,9 @@ func scanCommand(args []string) error {
 	}
 	if *dbPath != "" {
 		cfg.DB = *dbPath
+	}
+	if *workers > 0 {
+		cfg.Scan.Workers = *workers
 	}
 	cfg.Normalize()
 
