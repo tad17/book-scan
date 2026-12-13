@@ -96,6 +96,7 @@ func New(opts Options) *fiber.App {
 	api.Get("/facets", h.facets)
 	api.Get("/duplicates", h.duplicates)
 	api.Post("/duplicates/quarantine", h.quarantineGroup)
+	api.Post("/duplicates/quarantine-all", h.quarantineAll)
 	api.Get("/quarantine", h.quarantineList)
 	api.Post("/quarantine/:id/restore", h.restoreQuarantine)
 	api.Post("/quarantine/batch/:batch/restore", h.restoreBatch)
@@ -457,6 +458,29 @@ func (h *handlers) quarantineBook(c fiber.Ctx) error {
 	return c.JSON(rec)
 }
 
+func (h *handlers) quarantineAll(c fiber.Ctx) error {
+	if h.quarantine == nil {
+		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "quarantine is not configured"})
+	}
+
+	var req struct {
+		BatchID string `json:"batchId"`
+		Limit   int    `json:"limit"`
+		DryRun  bool   `json:"dryRun"`
+	}
+	if body := c.Body(); len(body) > 0 {
+		if err := json.Unmarshal(body, &req); err != nil {
+			return badRequest("invalid JSON: " + err.Error())
+		}
+	}
+
+	res, err := h.quarantine.Bulk(c.Context(), req.BatchID, req.Limit, req.DryRun)
+	if err != nil {
+		return quarantineError(c, err)
+	}
+	return c.JSON(res)
+}
+
 func (h *handlers) quarantineList(c fiber.Ctx) error {
 	limit, _ := strconv.Atoi(c.Query("limit", "20"))
 	batches, err := h.store.QuarantineList(c.Context(), limit)
@@ -488,7 +512,14 @@ func (h *handlers) restoreBatch(c fiber.Ctx) error {
 	if batch == "" {
 		return badRequest("batch is required")
 	}
-	res, err := h.quarantine.RestoreBatch(c.Context(), batch)
+
+	var req struct {
+		Limit int `json:"limit"`
+	}
+	if body := c.Body(); len(body) > 0 {
+		_ = json.Unmarshal(body, &req)
+	}
+	res, err := h.quarantine.RestoreBatch(c.Context(), batch, req.Limit)
 	if err != nil {
 		return quarantineError(c, err)
 	}

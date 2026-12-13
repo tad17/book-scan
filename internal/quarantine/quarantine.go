@@ -38,10 +38,101 @@ func New(st *store.Store, dir string) *Service {
 
 // Result is the outcome of a move or restore operation.
 type Result struct {
-	BatchID string   `json:"batchId,omitempty"`
-	Moved   int      `json:"moved"`
-	Size    int64    `json:"size"`
-	Errors  []string `json:"errors,omitempty"`
+	BatchID   string   `json:"batchId,omitempty"`
+	Moved     int      `json:"moved"`
+	Size      int64    `json:"size"`
+	Remaining int64    `json:"remaining,omitempty"`
+	Done      bool     `json:"done,omitempty"`
+	Errors    []string `json:"errors,omitempty"`
+}
+
+// BulkResult is one chunk of the "quarantine all duplicates" operation.
+type BulkResult struct {
+	BatchID       string   `json:"batchId,omitempty"`
+	Groups        int64    `json:"groups"`
+	Files         int64    `json:"files"`
+	Size          int64    `json:"size"`
+	Moved         int      `json:"moved"`
+	MovedSize     int64    `json:"movedSize"`
+	Remaining     int64    `json:"remaining"`
+	RemainingSize int64    `json:"remainingSize"`
+	Done          bool     `json:"done"`
+	Errors        []string `json:"errors,omitempty"`
+}
+
+// Bulk moves all but one copy in every duplicate group, in chunks. The client
+// calls it repeatedly with the returned batchId; one batch makes rollback a
+// single action. dryRun only reports the totals.
+func (s *Service) Bulk(ctx context.Context, batchID string, limit int, dryRun bool) (BulkResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if limit <= 0 {
+		limit = 300
+	}
+	if limit > 1000 {
+		limit = 1000
+	}
+
+	if dryRun {
+		groups, files, size, err := s.store.DuplicateTotals(ctx)
+		if err != nil {
+			return BulkResult{}, err
+		}
+		return BulkResult{Groups: groups, Files: files, Size: size}, nil
+	}
+
+	hashes, err := s.store.DuplicateHashes(ctx, 400)
+	if err != nil {
+		return BulkResult{}, err
+	}
+
+	if batchID == "" {
+		batchID = s.newBatchID()
+	}
+
+	res := BulkResult{BatchID: batchID}
+	for _, hash := range hashes {
+		if res.Moved >= limit {
+			break
+		}
+
+		copies, err := s.store.ActiveHashCopies(ctx, hash, 0)
+		if err != nil {
+			res.Errors = append(res.Errors, err.Error())
+			continue
+		}
+		if len(copies) < 2 {
+			continue
+		}
+
+		keep := chooseKeep(copies, 0)
+		for _, b := range copies {
+			if res.Moved >= limit {
+				break
+			}
+			if b.ID == keep {
+				continue
+			}
+			rec, err := s.move(ctx, b, batchID)
+			if err != nil {
+				res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", b.RelPath, err))
+				continue
+			}
+			res.Moved++
+			res.MovedSize += rec.Size
+		}
+	}
+
+	groups, remaining, remainingSize, err := s.store.DuplicateTotals(ctx)
+	if err != nil {
+		return res, err
+	}
+	res.Groups = groups
+	res.Remaining = remaining
+	res.RemainingSize = remainingSize
+	res.Done = remaining == 0
+	return res, nil
 }
 
 // Book moves one book to quarantine.
@@ -174,12 +265,13 @@ func (s *Service) restore(ctx context.Context, entryID int64) error {
 	return nil
 }
 
-// RestoreBatch restores every stored entry of one batch.
-func (s *Service) RestoreBatch(ctx context.Context, batchID string) (Result, error) {
+// RestoreBatch restores up to limit stored entries of one batch and reports
+// how many are still left.
+func (s *Service) RestoreBatch(ctx context.Context, batchID string, limit int) (Result, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	entries, err := s.store.RestoreByBatch(ctx, batchID)
+	entries, err := s.store.RestoreByBatch(ctx, batchID, limit)
 	if err != nil {
 		return Result{}, err
 	}
@@ -196,6 +288,13 @@ func (s *Service) RestoreBatch(ctx context.Context, batchID string) (Result, err
 		res.Moved++
 		res.Size += e.Size
 	}
+
+	remaining, err := s.store.StoredInBatch(ctx, batchID)
+	if err != nil {
+		return res, err
+	}
+	res.Remaining = remaining
+	res.Done = remaining == 0
 	return res, nil
 }
 

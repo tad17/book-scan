@@ -116,6 +116,7 @@ WalkDir ──► снимок (rel_path → size, mtime) ──► jobs ──�
 | GET | `/api/facets?...` | счётчики фильтров |
 | GET | `/api/duplicates?mode=hash\|meta` | группы дублей |
 | POST | `/api/duplicates/quarantine` | `{hash, keepId?}` — оставить одну копию |
+| POST | `/api/duplicates/quarantine-all` | `{dryRun?, batchId?, limit?}` — массовая уборка |
 | GET | `/api/quarantine` | партии карантина |
 | POST | `/api/quarantine/:id/restore` | вернуть файл |
 | POST | `/api/quarantine/batch/:batch/restore` | вернуть партию |
@@ -214,6 +215,9 @@ book_tags(book_id, tag_id, source, confidence, PRIMARY KEY(book_id, tag_id))
 - Восстановление проверяет, что исходный путь свободен, и возвращает FTS.
   Восстановить можно один файл или всю партию.
 - Файлы никогда не удаляются: только переносятся и возвращаются.
+- Массовая уборка идёт порциями (клиент вызывает API с одним `batchId`),
+  поэтому один HTTP-запрос не длится минутами; прогресс виден в UI.
+  Восстановление партии тоже порционное (по 200 файлов за запрос).
 
 ## Производительность каталога
 

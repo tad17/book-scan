@@ -356,6 +356,40 @@ func TestDuplicates(t *testing.T) {
 	}
 }
 
+func TestDuplicateTotals(t *testing.T) {
+	st, _ := seed(t)
+	ctx := context.Background()
+
+	if _, err := st.db.ExecContext(ctx, `UPDATE books SET content_hash = 'aaa' WHERE rel_path IN ('war.fb2','anna.fb2')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.ExecContext(ctx, `UPDATE books SET content_hash = 'bbb' WHERE rel_path = 'idiot.fb2'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.WriteBooks(ctx, []BookRecord{{
+		RootID: 1, RelPath: "idiot-copy.fb2", Size: 100, MTime: 1, ScanID: 1, Hash: "bbb",
+		Title: "Идиот (копия)",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	groups, files, size, err := st.DuplicateTotals(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if groups != 2 || files != 2 || size != 300 {
+		t.Errorf("groups=%d files=%d size=%d, want 2/2/300", groups, files, size)
+	}
+
+	hashes, err := st.DuplicateHashes(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hashes) != 2 || hashes[0] != "aaa" {
+		t.Errorf("hashes = %v", hashes)
+	}
+}
+
 func TestBackfillYears(t *testing.T) {
 	st, _ := seed(t)
 	ctx := context.Background()

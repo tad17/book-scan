@@ -145,6 +145,44 @@ func TestGroupMoveAndRestore(t *testing.T) {
 	}
 }
 
+func TestBulkQuarantine(t *testing.T) {
+	_, svc, _, dir, _, _ := setup(t)
+	ctx := context.Background()
+
+	dry, err := svc.Bulk(ctx, "", 300, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dry.Groups != 1 || dry.Files != 1 || dry.Size == 0 {
+		t.Fatalf("dry run = %+v", dry)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "b.fb2")); err != nil {
+		t.Errorf("dry run moved a file: %v", err)
+	}
+
+	res, err := svc.Bulk(ctx, "", 300, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.BatchID == "" || res.Moved != 1 || !res.Done || res.Remaining != 0 {
+		t.Fatalf("bulk = %+v", res)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "b.fb2")); !os.IsNotExist(err) {
+		t.Errorf("file was not moved: %v", err)
+	}
+
+	restored, err := svc.RestoreBatch(ctx, res.BatchID, 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if restored.Moved != 1 {
+		t.Errorf("restored = %+v", restored)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "b.fb2")); err != nil {
+		t.Errorf("file not restored: %v", err)
+	}
+}
+
 func TestRestoreOccupied(t *testing.T) {
 	st, svc, hash, dir, idA, _ := setup(t)
 	ctx := context.Background()

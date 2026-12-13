@@ -128,16 +128,32 @@
 
     async restoreBatch(batch) {
       if (this.busy) return
-      this.update({ busy: true, error: '', notice: '' })
+      this.update({ busy: true, error: '', notice: 'Возвращаю…' })
+      await this.restoreStep(batch, 0, 0)
+    }
+
+    // Recursive step: see the note about loops in duplicates.html.
+    async restoreStep(batch, moved, size) {
       try {
-        const res = await postJSON('/api/quarantine/batch/' + encodeURIComponent(batch.batchId) + '/restore', {})
-        const errors = res.errors?.length ? ` Ошибок: ${res.errors.length}.` : ''
-        this.update({ notice: `Возвращено файлов: ${res.moved} (${bytes(res.size)}).${errors}` })
-        await this.load(true)
+        const res = await postJSON(
+          '/api/quarantine/batch/' + encodeURIComponent(batch.batchId) + '/restore',
+          { limit: 200 },
+        )
+        const m = moved + (res.moved ?? 0)
+        const s = size + (res.size ?? 0)
+        this.update({ notice: `Возвращаю… ${m} из ${batch.stored}` })
+
+        if (res.done) {
+          this.update({ notice: `Возвращено файлов: ${m} (${bytes(s)}).`, busy: false })
+          await this.load(true)
+          return
+        }
+        if ((res.moved ?? 0) === 0) {
+          throw new Error('часть файлов не удалось вернуть')
+        }
+        return await this.restoreStep(batch, m, s)
       } catch (e) {
-        this.update({ error: 'Не удалось восстановить партию: ' + e.message })
-      } finally {
-        this.update({ busy: false })
+        this.update({ error: 'Не удалось восстановить партию: ' + e.message, busy: false })
       }
     }
   </script>

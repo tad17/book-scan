@@ -39,6 +39,50 @@ type DupPage struct {
 	Next   int        `json:"next,omitempty"`
 }
 
+// DuplicateHashes lists hashes whose groups have the most reclaimable space.
+func (s *Store) DuplicateHashes(ctx context.Context, limit int) ([]string, error) {
+	if limit <= 0 {
+		limit = 200
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT content_hash
+		FROM books
+		WHERE status = 0 AND missing = 0 AND content_hash IS NOT NULL AND content_hash <> ''
+		GROUP BY content_hash
+		HAVING count(*) > 1
+		ORDER BY sum(size) - max(size) DESC, content_hash
+		LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []string{}
+	for rows.Next() {
+		var hash string
+		if err := rows.Scan(&hash); err != nil {
+			return nil, err
+		}
+		out = append(out, hash)
+	}
+	return out, rows.Err()
+}
+
+// DuplicateTotals counts all duplicate groups and the files/size that could be
+// moved while keeping one copy per group.
+func (s *Store) DuplicateTotals(ctx context.Context) (groups, files, size int64, err error) {
+	err = s.db.QueryRowContext(ctx, `
+		SELECT count(*), coalesce(sum(c - 1), 0), coalesce(sum(total - mx), 0)
+		FROM (
+			SELECT count(*) AS c, sum(size) AS total, max(size) AS mx
+			FROM books
+			WHERE status = 0 AND missing = 0 AND content_hash IS NOT NULL AND content_hash <> ''
+			GROUP BY content_hash
+			HAVING count(*) > 1
+		)`).Scan(&groups, &files, &size)
+	return
+}
+
 // HashProgress reports how many books that could have duplicates (same size
 // as another book) already have a content hash. Unique sizes cannot be exact
 // copies, so they are not hashed and do not count here.

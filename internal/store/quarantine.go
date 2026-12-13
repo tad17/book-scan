@@ -226,18 +226,21 @@ type QuarantineBatch struct {
 	Entries    []QuarantineRecord `json:"entries"`
 }
 
-// QuarantineList returns recent batches, newest first.
+// QuarantineList returns recent batches with correct totals. Entries are
+// capped per batch (a bulk operation may contain tens of thousands of files).
 func (s *Store) QuarantineList(ctx context.Context, limit int) ([]QuarantineBatch, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 20
 	}
 
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT q.id, q.batch_id, q.book_id, q.hash, q.size, q.original_path,
-			q.quarantine_path, q.state, q.created_at, q.restored_at, coalesce(b.title,'')
-		FROM quarantine q LEFT JOIN books b ON b.id = q.book_id
-		ORDER BY q.id DESC
-		LIMIT ?`, limit*50)
+		SELECT batch_id, min(created_at), count(*), sum(size),
+			sum(CASE WHEN state = 'stored' THEN 1 ELSE 0 END),
+			sum(CASE WHEN state = 'stored' THEN size ELSE 0 END)
+		FROM quarantine
+		GROUP BY batch_id
+		ORDER BY max(id) DESC
+		LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -246,42 +249,73 @@ func (s *Store) QuarantineList(ctx context.Context, limit int) ([]QuarantineBatc
 	batches := []QuarantineBatch{}
 	index := map[string]int{}
 	for rows.Next() {
+		var b QuarantineBatch
+		if err := rows.Scan(&b.BatchID, &b.CreatedAt, &b.Count, &b.Size, &b.Stored, &b.StoredSize); err != nil {
+			return nil, err
+		}
+		b.Entries = []QuarantineRecord{}
+		index[b.BatchID] = len(batches)
+		batches = append(batches, b)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(batches) == 0 {
+		return batches, nil
+	}
+
+	args := make([]any, len(batches))
+	placeholders := make([]string, len(batches))
+	for i, b := range batches {
+		args[i] = b.BatchID
+		placeholders[i] = "?"
+	}
+	in := strings.Join(placeholders, ",")
+
+	entryRows, err := s.db.QueryContext(ctx, `
+		SELECT id, batch_id, book_id, hash, size, original_path, quarantine_path,
+			state, created_at, restored_at, title, rn
+		FROM (
+			SELECT q.id, q.batch_id, q.book_id, q.hash, q.size, q.original_path,
+				q.quarantine_path, q.state, q.created_at, q.restored_at,
+				coalesce(b.title,'') AS title,
+				row_number() OVER (PARTITION BY q.batch_id ORDER BY q.id DESC) AS rn
+			FROM quarantine q LEFT JOIN books b ON b.id = q.book_id
+			WHERE q.batch_id IN (`+in+`)
+		)
+		WHERE rn <= 100
+		ORDER BY id DESC`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer entryRows.Close()
+
+	for entryRows.Next() {
 		var rec QuarantineRecord
 		var restored sql.NullInt64
-		if err := rows.Scan(&rec.ID, &rec.BatchID, &rec.BookID, &rec.Hash, &rec.Size,
-			&rec.OriginalPath, &rec.QuarantinePath, &rec.State, &rec.CreatedAt, &restored, &rec.Title); err != nil {
+		var rn int
+		if err := entryRows.Scan(&rec.ID, &rec.BatchID, &rec.BookID, &rec.Hash, &rec.Size,
+			&rec.OriginalPath, &rec.QuarantinePath, &rec.State, &rec.CreatedAt, &restored, &rec.Title, &rn); err != nil {
 			return nil, err
 		}
 		if restored.Valid {
 			rec.RestoredAt = &restored.Int64
 		}
-
-		i, ok := index[rec.BatchID]
-		if !ok {
-			if len(batches) >= limit {
-				continue
-			}
-			batches = append(batches, QuarantineBatch{BatchID: rec.BatchID, CreatedAt: rec.CreatedAt})
-			i = len(batches) - 1
-			index[rec.BatchID] = i
-		}
-		b := &batches[i]
-		b.Entries = append(b.Entries, rec)
-		b.Count++
-		b.Size += rec.Size
-		if rec.State == "stored" {
-			b.Stored++
-			b.StoredSize += rec.Size
+		if i, ok := index[rec.BatchID]; ok {
+			batches[i].Entries = append(batches[i].Entries, rec)
 		}
 	}
-	return batches, rows.Err()
+	return batches, entryRows.Err()
 }
 
-// RestoreByBatch returns stored entries of a batch.
-func (s *Store) RestoreByBatch(ctx context.Context, batchID string) ([]QuarantineRecord, error) {
+// RestoreByBatch returns up to limit stored entries of a batch.
+func (s *Store) RestoreByBatch(ctx context.Context, batchID string, limit int) ([]QuarantineRecord, error) {
+	if limit <= 0 {
+		limit = 200
+	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, batch_id, book_id, hash, size, original_path, quarantine_path, state
-		FROM quarantine WHERE batch_id = ? AND state = 'stored' ORDER BY id`, batchID)
+		FROM quarantine WHERE batch_id = ? AND state = 'stored' ORDER BY id LIMIT ?`, batchID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -297,6 +331,14 @@ func (s *Store) RestoreByBatch(ctx context.Context, batchID string) ([]Quarantin
 		out = append(out, rec)
 	}
 	return out, rows.Err()
+}
+
+// StoredInBatch counts entries of a batch that are still in quarantine.
+func (s *Store) StoredInBatch(ctx context.Context, batchID string) (int64, error) {
+	var n int64
+	err := s.db.QueryRowContext(ctx,
+		`SELECT count(*) FROM quarantine WHERE batch_id = ? AND state = 'stored'`, batchID).Scan(&n)
+	return n, err
 }
 
 // setMissingTx flips the missing flag and keeps FTS in sync inside a tx.

@@ -30,6 +30,26 @@
 
   <p class="muted" :if="notice">{ notice }</p>
 
+  <section class="panel" :if="mode === 'hash'">
+    <header>
+      <h2>Массовая уборка</h2>
+      <small class="muted">одна партия — один откат</small>
+    </header>
+    <p>Во всех группах останется по одной копии. Файлы переезжают в карантин, их можно вернуть.</p>
+
+    <div class="row">
+      <button class="button" type="button" :onclick="bulkCheck" :disabled="bulkBusy">Проверить</button>
+      <button class="button ghost" type="button" :onclick="bulkStart" :disabled="bulkBusy || !bulkReady" :if="bulkReady">
+        Перенести всё
+      </button>
+      <button class="button ghost" type="button" :onclick="bulkStop" :if="bulkBusy">Остановить</button>
+    </div>
+
+    <progress :if="bulkBusy" value="{ bulkPercent }" max="100"></progress>
+    <p class="muted" :if="bulkReport">{ bulkReport }</p>
+    <p class="error" :if="bulkErrors.length">{ bulkErrors.join('; ') }</p>
+  </section>
+
   <div class="empty" :if="!groups.length && !loading">
     <h3>{ mode === 'hash' ? 'Точных копий не найдено' : 'Похожих книг не найдено' }</h3>
     <p :if="mode === 'hash' && hashed < total">
@@ -130,6 +150,16 @@
     this.confirmCountText = ''
     this.moving = false
     this.notice = ''
+    this.bulkFiles = 0
+    this.bulkGroups = 0
+    this.bulkSize = 0
+    this.bulkReady = false
+    this.bulkBusy = false
+    this.bulkBatch = ''
+    this.bulkMoved = 0
+    this.bulkPercent = 0
+    this.bulkReport = ''
+    this.bulkErrors = []
 
     async mounted() {
       const params = new URLSearchParams(location.search)
@@ -166,7 +196,7 @@
       event?.preventDefault?.()
       const data = new FormData(this.root.querySelector('form'))
       const mode = (data.get('mode') ?? 'hash').toString()
-      this.update({ mode })
+      this.update({ mode, bulkReady: false, bulkReport: '', bulkFiles: 0, bulkErrors: [] })
       await this.load(true)
     }
 
@@ -280,6 +310,98 @@
       } catch (e) {
         this.update({ moving: false, confirmError: e.message })
       }
+    }
+
+    async bulkCheck() {
+      this.update({ bulkReady: false, bulkReport: '', bulkErrors: [] })
+      try {
+        const res = await postJSON('/api/duplicates/quarantine-all', { dryRun: true })
+        const files = res.files ?? 0
+        this.update({
+          bulkFiles: files,
+          bulkGroups: res.groups ?? 0,
+          bulkSize: res.size ?? 0,
+          bulkReady: files > 0,
+          bulkReport: files
+            ? `Будет перенесено ${num(files)} ${plural(files, 'файл', 'файла', 'файлов')} (${bytes(res.size)}) из ${num(res.groups ?? 0)} групп.`
+            : 'Лишних копий нет.',
+        })
+      } catch (e) {
+        this.update({ bulkErrors: [e.message] })
+      }
+    }
+
+    async bulkStart() {
+      if (!this.bulkReady || this.bulkBusy) return
+
+      const total = Math.max(1, this.bulkFiles)
+      this.update({
+        bulkBusy: true,
+        bulkMoved: 0,
+        bulkPercent: 0,
+        bulkBatch: '',
+        bulkErrors: [],
+        bulkReport: 'Переношу…',
+        notice: '',
+      })
+
+      await this.bulkStep(total)
+    }
+
+    // A recursive step instead of `while`: the Nue compiler rewrites
+    // `keyword (...) {` into methods, which breaks loops in component scripts.
+    async bulkStep(total) {
+      if (!this.bulkBusy) {
+        this.update({ bulkReport: 'Остановлено. Уже перенесённое можно вернуть в «Карантине».' })
+        return
+      }
+
+      try {
+        const res = await postJSON('/api/duplicates/quarantine-all', {
+          batchId: this.bulkBatch,
+          limit: 300,
+        })
+
+        if (!this.bulkBusy) {
+          this.update({ bulkReport: 'Остановлено. Уже перенесённое можно вернуть в «Карантине».' })
+          return
+        }
+
+        const moved = (this.bulkMoved ?? 0) + (res.moved ?? 0)
+        this.update({
+          bulkBatch: res.batchId ?? this.bulkBatch,
+          bulkMoved: moved,
+          bulkPercent: Math.min(100, Math.round((moved / total) * 100)),
+          bulkErrors: res.errors ?? [],
+          bulkReport: `Перенесено ${num(moved)} из ${num(total)}.`,
+        })
+
+        if (res.done) {
+          this.update({
+            bulkBusy: false,
+            bulkReport: `Готово: перенесено ${num(moved)} файлов.`,
+            notice: 'Уборка завершена. Вернуть всё можно на странице «Карантин» одной партией.',
+          })
+          await this.load(true)
+          return
+        }
+
+        if ((res.moved ?? 0) === 0) {
+          this.update({
+            bulkBusy: false,
+            bulkReport: 'Остановлено: часть файлов не удалось перенести.',
+          })
+          return
+        }
+
+        return await this.bulkStep(total)
+      } catch (e) {
+        this.update({ bulkBusy: false, bulkReport: '', bulkErrors: [e.message] })
+      }
+    }
+
+    bulkStop() {
+      this.update({ bulkBusy: false })
     }
   </script>
 
