@@ -1,4 +1,4 @@
-<!doctype dhtml lib>
+﻿<!doctype dhtml lib>
 
 <script>
   import { getJSON, postJSON } from 'api'
@@ -62,6 +62,8 @@
         <div class="cover" --h="{ b.hue }">
           <h3>{ b.title }</h3>
           <small>{ b.year }</small>
+          <img class="cover-img" :if="b.hasCover" src="{ '/api/books/' + b.id + '/cover?w=320' }"
+            alt="" loading="lazy" decoding="async">
         </div>
         <span class="card-title">{ b.authorsText }</span>
         <small :if="b.seriesLabel">{ b.seriesLabel }</small>
@@ -93,6 +95,8 @@
       <div class="cover" --h="{ book.hue }">
         <h3>{ book.title }</h3>
         <small>{ book.year }</small>
+        <img class="cover-img" :if="book.hasCover" src="{ '/api/books/' + book.id + '/cover?w=320' }"
+          alt="" decoding="async">
       </div>
 
       <div>

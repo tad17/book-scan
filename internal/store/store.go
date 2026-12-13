@@ -286,7 +286,7 @@ func (s *Store) Stats(ctx context.Context) (Stats, error) {
 			(SELECT count(*) FROM authors),
 			(SELECT count(*) FROM series),
 			(SELECT count(*) FROM genres),
-			(SELECT count(*) FROM books WHERE cover_binary_id IS NOT NULL AND cover_binary_id <> ''),
+			(SELECT count(*) FROM books WHERE cover_binary_id IS NOT NULL AND cover_binary_id <> '' AND cover_state <> 2),
 			(SELECT count(*) FROM scan_issues),
 			(SELECT coalesce(sum(size), 0) FROM books WHERE status = 0),
 			(SELECT count(DISTINCT lang) FROM books WHERE status = 0 AND lang IS NOT NULL AND lang <> ''),

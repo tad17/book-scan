@@ -1,8 +1,13 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"image"
+	"image/color"
+	"image/jpeg"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +20,7 @@ import (
 
 	"github.com/gofiber/fiber/v3"
 
+	coverpkg "github.com/tad17/book-scan/internal/cover"
 	scanpkg "github.com/tad17/book-scan/internal/scan"
 	"github.com/tad17/book-scan/internal/store"
 )
@@ -37,6 +43,7 @@ func newApp(t *testing.T) (*fiber.App, *store.Store) {
 	app := New(Options{
 		Store:   st,
 		Scans:   scanpkg.New(st, scanpkg.Config{Workers: 1, Batch: 10}),
+		Covers:  coverpkg.New(st, t.TempDir(), 1),
 		Version: "test",
 	})
 	return app, st
@@ -396,6 +403,86 @@ func TestCatalogEndpoints(t *testing.T) {
 	resp = request(t, app, http.MethodGet, "/api/books/999999", "")
 	if resp.StatusCode != http.StatusNotFound {
 		t.Errorf("missing book status = %d, want 404", resp.StatusCode)
+	}
+}
+
+func TestCoverEndpoint(t *testing.T) {
+	app, st := newApp(t)
+	ctx := context.Background()
+	dir := t.TempDir()
+
+	// A tiny real JPEG inside <binary>.
+	img := image.NewRGBA(image.Rect(0, 0, 60, 90))
+	for y := 0; y < 90; y++ {
+		for x := 0; x < 60; x++ {
+			img.Set(x, y, color.RGBA{R: uint8(x * 4), G: uint8(y * 2), B: 80, A: 255})
+		}
+	}
+	var raw bytes.Buffer
+	if err := jpeg.Encode(&raw, img, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	book := `<?xml version="1.0" encoding="utf-8"?>
+<FictionBook><description><title-info>
+  <book-title>С обложкой</book-title>
+  <coverpage><image l:href="#cover.jpg"/></coverpage>
+</title-info></description>
+<body><section><p>текст</p></section></body>
+<binary id="cover.jpg" content-type="image/jpeg">` + base64.StdEncoding.EncodeToString(raw.Bytes()) + `</binary>
+</FictionBook>`
+	if err := os.WriteFile(filepath.Join(dir, "cover.fb2"), []byte(book), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	root, err := st.AddRoot(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.WriteBooks(ctx, []store.BookRecord{{
+		RootID: root.ID, RelPath: "cover.fb2", Size: 1, MTime: 1, ScanID: 1,
+		Title: "С обложкой", CoverID: "cover.jpg",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	page, err := st.ListBooks(ctx, store.BookFilter{})
+	if err != nil || len(page.Items) != 1 {
+		t.Fatalf("book not found: %+v %v", page, err)
+	}
+	bookID := page.Items[0].ID
+
+	resp := request(t, app, http.MethodGet, "/api/books/"+itoa(bookID)+"/cover?w=120", "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("cover status = %d", resp.StatusCode)
+	}
+	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "image/jpeg") {
+		t.Errorf("content-type = %q", ct)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	if len(body) == 0 {
+		t.Fatal("empty cover body")
+	}
+	etag := resp.Header.Get("ETag")
+	if etag == "" {
+		t.Fatal("missing etag")
+	}
+
+	r := httptest.NewRequest(http.MethodGet, "/api/books/"+itoa(bookID)+"/cover?w=120", nil)
+	r.Host = "127.0.0.1:8787"
+	r.Header.Set("If-None-Match", etag)
+	resp2, err := app.Test(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp2.Body.Close()
+	if resp2.StatusCode != http.StatusNotModified {
+		t.Errorf("cached status = %d, want 304", resp2.StatusCode)
+	}
+
+	resp = request(t, app, http.MethodGet, "/api/books/999999/cover", "")
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("unknown book status = %d, want 404", resp.StatusCode)
 	}
 }
 

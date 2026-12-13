@@ -23,6 +23,7 @@ import (
 	"github.com/gofiber/fiber/v3/middleware/recover"
 	"github.com/gofiber/fiber/v3/middleware/sse"
 
+	"github.com/tad17/book-scan/internal/cover"
 	"github.com/tad17/book-scan/internal/scan"
 	"github.com/tad17/book-scan/internal/store"
 )
@@ -31,6 +32,7 @@ import (
 type Options struct {
 	Store   *store.Store
 	Scans   *scan.Runner
+	Covers  *cover.Service
 	UI      fs.FS // nil when the UI has not been built yet
 	Dev     bool
 	Version string
@@ -39,6 +41,7 @@ type Options struct {
 type handlers struct {
 	store   *store.Store
 	scans   *scan.Runner
+	covers  *cover.Service
 	ui      fs.FS
 	dev     bool
 	version string
@@ -50,6 +53,7 @@ func New(opts Options) *fiber.App {
 	h := &handlers{
 		store:   opts.Store,
 		scans:   opts.Scans,
+		covers:  opts.Covers,
 		ui:      opts.UI,
 		dev:     opts.Dev,
 		version: opts.Version,
@@ -80,6 +84,7 @@ func New(opts Options) *fiber.App {
 	api.Get("/issues", h.issues)
 	api.Get("/books", h.books)
 	api.Get("/books/:id", h.book)
+	api.Get("/books/:id/cover", h.cover)
 	api.Post("/books/:id/open", h.openBook)
 	api.Post("/books/:id/tags", h.addTag)
 	api.Delete("/books/:id/tags/:tagId", h.removeTag)
@@ -399,6 +404,44 @@ func (h *handlers) book(c fiber.Ctx) error {
 		return err
 	}
 	return c.JSON(b)
+}
+
+func (h *handlers) cover(c fiber.Ctx) error {
+	id, err := strconv.ParseInt(c.Params("id"), 10, 64)
+	if err != nil {
+		return badRequest("invalid id")
+	}
+	if h.covers == nil {
+		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "covers are not configured"})
+	}
+
+	width, _ := strconv.Atoi(c.Query("w", "320"))
+	file, err := h.covers.Get(c.Context(), id, width)
+	switch {
+	case errors.Is(err, cover.ErrNoCover):
+		c.Set("Cache-Control", "public, max-age=600")
+		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "no cover"})
+	case errors.Is(err, store.ErrNotFound):
+		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "book not found"})
+	case err != nil:
+		return err
+	}
+
+	etag := file.ETag
+	if c.Get("If-None-Match") == etag {
+		return c.SendStatus(http.StatusNotModified)
+	}
+
+	data, err := os.ReadFile(file.Path)
+	if err != nil {
+		return err
+	}
+
+	c.Set("Content-Type", "image/jpeg")
+	c.Set("Cache-Control", "public, max-age=31536000, immutable")
+	c.Set("ETag", etag)
+	c.Set("Last-Modified", file.ModTime.UTC().Format(http.TimeFormat))
+	return c.Send(data)
 }
 
 func (h *handlers) openBook(c fiber.Ctx) error {

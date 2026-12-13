@@ -8,6 +8,7 @@ package fb2
 import (
 	"bufio"
 	"bytes"
+	"encoding/base64"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -380,6 +381,98 @@ func trimRight(b *bytes.Buffer) {
 		b.WriteString(s)
 	}
 }
+
+// ExtractBinary returns the decoded bytes and content type of <binary id="…">.
+// It has to read the whole file (binaries live at the end), so it is only used
+// on demand, never during a scan.
+func ExtractBinary(r io.Reader, id string) ([]byte, string, error) {
+	want := strings.TrimPrefix(strings.TrimSpace(id), "#")
+	if want == "" {
+		return nil, "", ErrNoBinary
+	}
+
+	dec := xml.NewDecoder(stripBOM(r))
+	dec.Strict = false
+	dec.CharsetReader = charsetReader
+	dec.Entity = xml.HTMLEntity
+
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil, "", ErrNoBinary
+			}
+			return nil, "", fmt.Errorf("fb2: %w", err)
+		}
+
+		se, ok := tok.(xml.StartElement)
+		if !ok || se.Name.Local != "binary" {
+			continue
+		}
+
+		var found string
+		for _, attr := range se.Attr {
+			if attr.Name.Local == "id" {
+				found = attr.Value
+				break
+			}
+		}
+		if found != want {
+			if err := dec.Skip(); err != nil {
+				return nil, "", fmt.Errorf("fb2: skip binary: %w", err)
+			}
+			continue
+		}
+
+		var bin binaryXML
+		if err := dec.DecodeElement(&bin, &se); err != nil {
+			return nil, "", fmt.Errorf("fb2: binary %q: %w", want, err)
+		}
+		data, err := decodeBase64(bin.Data)
+		if err != nil {
+			return nil, "", fmt.Errorf("fb2: binary %q: %w", want, err)
+		}
+		return data, strings.TrimSpace(bin.ContentType), nil
+	}
+}
+
+// ExtractBinaryFile is ExtractBinary over a file path.
+func ExtractBinaryFile(path, id string) ([]byte, string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, "", err
+	}
+	defer f.Close()
+	return ExtractBinary(f, id)
+}
+
+type binaryXML struct {
+	ContentType string `xml:"content-type,attr"`
+	ID          string `xml:"id,attr"`
+	Data        string `xml:",innerxml"`
+}
+
+func decodeBase64(s string) ([]byte, error) {
+	clean := strings.Map(func(r rune) rune {
+		switch r {
+		case ' ', '\t', '\r', '\n':
+			return -1
+		}
+		return r
+	}, s)
+
+	for _, enc := range []*base64.Encoding{
+		base64.StdEncoding, base64.RawStdEncoding,
+		base64.URLEncoding, base64.RawURLEncoding,
+	} {
+		if data, err := enc.DecodeString(clean); err == nil {
+			return data, nil
+		}
+	}
+	return nil, errors.New("invalid base64")
+}
+
+var ErrNoBinary = errors.New("fb2: binary not found")
 
 // NormalizeYear extracts the first plausible 4-digit year from FB2 metadata
 // ("2004", "2004-2005", "ок. 1910"). Impossible values become empty so the

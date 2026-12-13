@@ -112,7 +112,7 @@ func (s *Store) ListBooks(ctx context.Context, f BookFilter) (BookPage, error) {
 	query := `
 		SELECT b.id, b.title, coalesce(b.year,''), coalesce(b.lang,''), b.size, b.missing,
 			coalesce(s.title,''), coalesce(b.series_no,''),
-			b.cover_binary_id IS NOT NULL AND b.cover_binary_id <> ''
+			b.cover_binary_id IS NOT NULL AND b.cover_binary_id <> '' AND b.cover_state <> 2
 		FROM books b` + sortIndexHint(f) + joins + `
 		LEFT JOIN series s ON s.id = b.series_id
 		WHERE ` + where + `
@@ -169,7 +169,7 @@ func (s *Store) GetBook(ctx context.Context, id int64) (Book, error) {
 	err := s.db.QueryRowContext(ctx, `
 		SELECT b.id, b.title, coalesce(b.year,''), coalesce(b.lang,''), b.size, b.missing,
 			coalesce(s.title,''), coalesce(b.series_no,''),
-			b.cover_binary_id IS NOT NULL AND b.cover_binary_id <> '',
+			b.cover_binary_id IS NOT NULL AND b.cover_binary_id <> '' AND b.cover_state <> 2,
 			coalesce(b.annotation,''), coalesce(b.publisher,''), coalesce(b.isbn,''),
 			coalesce(b.document_id,''), b.rel_path, r.path, b.mtime_ns,
 			b.first_seen_at, b.last_seen_at
@@ -579,6 +579,40 @@ func cleanYear(s string) string {
 		return m[1]
 	}
 	return ""
+}
+
+// CoverInfo is the minimal data needed to extract a cover lazily.
+type CoverInfo struct {
+	RootPath string
+	RelPath  string
+	CoverID  string
+	MTime    int64
+	Missing  bool
+}
+
+// CoverInfo returns where a book file lives and which <binary> holds its cover.
+func (s *Store) CoverInfo(ctx context.Context, id int64) (CoverInfo, error) {
+	var info CoverInfo
+	var missing int
+	err := s.db.QueryRowContext(ctx, `
+		SELECT r.path, b.rel_path, coalesce(b.cover_binary_id,''), b.mtime_ns, b.missing
+		FROM books b JOIN roots r ON r.id = b.root_id
+		WHERE b.id = ?`, id).
+		Scan(&info.RootPath, &info.RelPath, &info.CoverID, &info.MTime, &missing)
+	if errors.Is(err, sql.ErrNoRows) {
+		return CoverInfo{}, ErrNotFound
+	}
+	if err != nil {
+		return CoverInfo{}, err
+	}
+	info.Missing = missing != 0
+	return info, nil
+}
+
+// SetCoverState records the result of a cover extraction: 1 found, 2 failed.
+func (s *Store) SetCoverState(ctx context.Context, id int64, state int) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE books SET cover_state = ? WHERE id = ?`, state, id)
+	return err
 }
 
 // TitleFromPath derives a readable title from a relative file path. Used when

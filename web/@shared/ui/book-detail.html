@@ -1,4 +1,4 @@
-<!doctype dhtml lib>
+﻿<!doctype dhtml lib>
 
 <script>
   import { getJSON, postJSON, deleteJSON } from 'api'
@@ -23,6 +23,8 @@
       <div class="cover large" --h="{ book.hue }">
         <h2>{ book.title }</h2>
         <small>{ book.year }</small>
+        <img class="cover-img" :if="book.hasCover" src="{ '/api/books/' + book.id + '/cover?w=640' }"
+          alt="" decoding="async">
       </div>
 
       <div class="stack">
