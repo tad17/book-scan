@@ -23,6 +23,7 @@
 
     <div class="catalog-head">
       <p class="muted">{ totalText }</p>
+      <a href="/series/gaps/">Пробелы в нумерации →</a>
     </div>
 
     <div class="people" :if="items.length">
@@ -52,6 +53,23 @@
       <h1>{ seriesTitle }</h1>
       <p>{ seriesCountText }</p>
     </section>
+
+    <section class="panel" :if="gapCount > 0">
+      <header>
+        <h2>Пробелы в нумерации</h2>
+        <small class="muted">нет { gapCountText } из { gapMax }</small>
+      </header>
+      <ul class="chips">
+        <li class="chip" :each="g in gapRanges">{ g }</li>
+      </ul>
+      <p class="muted" :if="gapMissing.length < gapCount">
+        Показаны первые { gapMissing.length } номеров.
+      </p>
+    </section>
+
+    <p class="muted" :if="gapNumbered >= 2 && gapCount === 0">
+      Нумерация полная: 1–{ gapMax }.
+    </p>
 
     <ul class="dup-list" :if="books.length">
       <li :each="b in books">
@@ -90,6 +108,24 @@
       ].filter(Boolean).join(' · '),
     })
 
+    const ranges = nums => {
+      const out = []
+      let start = null
+      let prev = null
+      for (const n of nums) {
+        if (start === null) {
+          start = prev = n
+        } else if (n === prev + 1) {
+          prev = n
+        } else {
+          out.push(start === prev ? String(start) : start + '–' + prev)
+          start = prev = n
+        }
+      }
+      if (start !== null) out.push(start === prev ? String(start) : start + '–' + prev)
+      return out
+    }
+
     this.seriesId = 0
     this.q = ''
     this.items = []
@@ -104,6 +140,12 @@
     this.seriesCountText = ''
     this.seriesBooksCount = 0
     this.books = []
+    this.gapMissing = []
+    this.gapRanges = []
+    this.gapCount = 0
+    this.gapCountText = ''
+    this.gapMax = 0
+    this.gapNumbered = 0
 
     async mounted() {
       const params = new URLSearchParams(location.search)
@@ -164,16 +206,25 @@
     async loadSeries() {
       this.update({ loading: true, error: '' })
       try {
-        const [info, page] = await Promise.all([
+        const [info, page, gap] = await Promise.all([
           getJSON('/api/series/' + this.seriesId),
           getJSON('/api/series/' + this.seriesId + '/books?limit=200&offset=0'),
+          getJSON('/api/series/' + this.seriesId + '/gaps'),
         ])
         const items = (page.items ?? []).map(mapBook)
+        const missing = gap.missing ?? []
+
         this.update({
           seriesTitle: info.title,
           seriesCountText: `${num(info.books)} ${plural(info.books, 'книга', 'книги', 'книг')} в серии`,
           seriesBooksCount: info.books ?? 0,
           books: items,
+          gapMissing: missing,
+          gapRanges: ranges(missing),
+          gapCount: gap.missingCount ?? 0,
+          gapCountText: `${num(gap.missingCount ?? 0)} ${plural(gap.missingCount ?? 0, 'номер', 'номера', 'номеров')}`,
+          gapMax: gap.max ?? 0,
+          gapNumbered: gap.numbered ?? 0,
           loading: false,
         })
       } catch (e) {

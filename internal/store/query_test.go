@@ -390,6 +390,52 @@ func TestDuplicateTotals(t *testing.T) {
 	}
 }
 
+func TestSeriesGaps(t *testing.T) {
+	st, _ := seed(t)
+	ctx := context.Background()
+
+	if err := st.WriteBooks(ctx, []BookRecord{
+		{RootID: 1, RelPath: "war3.fb2", Size: 10, MTime: 1, ScanID: 1,
+			Title: "Война и мир. Том 3", Series: "Война и мир", SeriesNo: "3", SeriesSort: 3},
+		{RootID: 1, RelPath: "war5.fb2", Size: 10, MTime: 1, ScanID: 1,
+			Title: "Война и мир. Том 5", Series: "Война и мир", SeriesNo: "5", SeriesSort: 5},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	gaps, total, err := st.SeriesGaps(ctx, 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 1 || len(gaps) != 1 {
+		t.Fatalf("gaps = %+v, total=%d", gaps, total)
+	}
+	g := gaps[0]
+	if g.Numbered != 3 || g.Max != 5 || g.MissingCount != 2 ||
+		len(g.Missing) != 2 || g.Missing[0] != 2 || g.Missing[1] != 4 {
+		t.Errorf("gap = %+v", g)
+	}
+
+	one, err := st.SeriesGapFor(ctx, g.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if one.MissingCount != 2 || one.Max != 5 {
+		t.Errorf("one = %+v", one)
+	}
+
+	// A series with a single numbered book produces no noise.
+	if err := st.WriteBooks(ctx, []BookRecord{{
+		RootID: 1, RelPath: "single.fb2", Size: 10, MTime: 1, ScanID: 1,
+		Title: "Одинокий том", Series: "Одиночная", SeriesNo: "7", SeriesSort: 7,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, total, _ := st.SeriesGaps(ctx, 10, 0); total != 1 {
+		t.Errorf("total after single = %d, want 1", total)
+	}
+}
+
 func TestAuthorsAndSeries(t *testing.T) {
 	st, _ := seed(t)
 	ctx := context.Background()

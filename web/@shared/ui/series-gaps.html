@@ -1,0 +1,106 @@
+<!doctype dhtml lib>
+
+<script>
+  import { getJSON } from 'api'
+  import { num, plural } from 'format'
+</script>
+
+<section :is="series-gaps-app">
+
+  <div class="catalog-head">
+    <p class="muted">{ totalText }</p>
+    <a href="/series/">← Все серии</a>
+  </div>
+
+  <ul class="q-list" :if="items.length">
+    <li :each="g in items">
+      <div class="dup-meta">
+        <a href="{ '/series/?id=' + g.id }">{ g.title }</a>
+        <small class="muted">нет: { g.rangesText }{ g.moreText }</small>
+      </div>
+      <small class="muted">{ g.countText }</small>
+    </li>
+  </ul>
+
+  <div class="empty" :if="!items.length && !loading">
+    <h3>Пробелов нет</h3>
+    <p>Либо нумерация полная, либо в сериях меньше двух номеров.</p>
+  </div>
+
+  <p :if="next">
+    <button class="button ghost" type="button" :onclick="more" :disabled="loading">
+      { loading ? 'Загружаю…' : 'Показать ещё' }
+    </button>
+  </p>
+
+  <p class="error" :if="error">{ error }</p>
+
+  <script>
+    const ranges = nums => {
+      const out = []
+      let start = null
+      let prev = null
+      for (const n of nums) {
+        if (start === null) {
+          start = prev = n
+        } else if (n === prev + 1) {
+          prev = n
+        } else {
+          out.push(start === prev ? String(start) : start + '–' + prev)
+          start = prev = n
+        }
+      }
+      if (start !== null) out.push(start === prev ? String(start) : start + '–' + prev)
+      return out.join(', ')
+    }
+
+    const mapGap = g => ({
+      ...g,
+      rangesText: ranges(g.missing ?? []),
+      moreText: (g.missing ?? []).length < (g.missingCount ?? 0) ? ' …' : '',
+      countText: `нет ${num(g.missingCount)} из ${g.max}`,
+    })
+
+    this.items = []
+    this.total = 0
+    this.offset = 0
+    this.limit = 60
+    this.next = false
+    this.totalText = ''
+    this.loading = false
+    this.error = ''
+
+    async mounted() {
+      await this.load(true)
+    }
+
+    async load(reset) {
+      const offset = reset ? 0 : this.offset
+      this.update({ loading: true, error: '' })
+
+      try {
+        const res = await getJSON(`/api/series/gaps?limit=${this.limit}&offset=${offset}`)
+        const items = (res.items ?? []).map(mapGap)
+        const total = res.total ?? 0
+        const listed = offset + items.length
+
+        this.update({
+          items: reset ? items : [...this.items, ...items],
+          total,
+          offset: listed,
+          next: listed < total,
+          totalText: `${num(total)} ${plural(total, 'серия', 'серии', 'серий')} с пробелами`,
+          loading: false,
+        })
+      } catch (e) {
+        this.update({ loading: false, error: 'Не удалось загрузить пробелы: ' + e.message })
+      }
+    }
+
+    async more() {
+      if (this.loading || !this.next) return
+      await this.load(false)
+    }
+  </script>
+
+</section>

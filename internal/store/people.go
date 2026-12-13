@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"sort"
 	"strings"
 )
 
@@ -93,7 +94,192 @@ func (s *Store) AuthorByID(ctx context.Context, id int64) (AuthorInfo, error) {
 	return a, err
 }
 
-// SeriesInfo is one row of the series index.
+// SeriesGap describes missing numbers in a series.
+type SeriesGap struct {
+	ID           int64   `json:"id"`
+	Title        string  `json:"title"`
+	Books        int64   `json:"books"`
+	Numbered     int64   `json:"numbered"`
+	Max          int64   `json:"max"`
+	Missing      []int64 `json:"missing"`
+	MissingCount int64   `json:"missingCount"`
+}
+
+type seriesNumbers struct {
+	title   string
+	numbers map[int64]bool
+	max     int64
+	total   int64
+}
+
+// seriesNumberMap collects integer series numbers per series. Decimals and
+// numbers outside 1..500 (years, volume ranges) are ignored: they would
+// produce meaningless gaps.
+func (s *Store) seriesNumberMap(ctx context.Context) (map[int64]*seriesNumbers, error) {
+	out := map[int64]*seriesNumbers{}
+
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT b.series_id, s.title, CAST(b.series_sort AS INTEGER) AS n
+		FROM books b JOIN series s ON s.id = b.series_id
+		WHERE b.status = 0 AND b.missing = 0 AND b.series_id IS NOT NULL
+		  AND b.series_sort >= 1 AND b.series_sort <= 500
+		  AND b.series_sort = CAST(b.series_sort AS INTEGER)`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var id, n int64
+		var title string
+		if err := rows.Scan(&id, &title, &n); err != nil {
+			return nil, err
+		}
+		e, ok := out[id]
+		if !ok {
+			e = &seriesNumbers{title: title, numbers: map[int64]bool{}}
+			out[id] = e
+		}
+		e.numbers[n] = true
+		if n > e.max {
+			e.max = n
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	counts, err := s.db.QueryContext(ctx, `
+		SELECT series_id, count(*) FROM books
+		WHERE status = 0 AND missing = 0 AND series_id IS NOT NULL
+		GROUP BY series_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer counts.Close()
+	for counts.Next() {
+		var id, c int64
+		if err := counts.Scan(&id, &c); err != nil {
+			return nil, err
+		}
+		if e, ok := out[id]; ok {
+			e.total = c
+		}
+	}
+	return out, counts.Err()
+}
+
+func (e *seriesNumbers) gap(id int64, missingLimit int) (SeriesGap, bool) {
+	numbered := int64(len(e.numbers))
+	if numbered < 2 || e.max < 2 {
+		return SeriesGap{}, false
+	}
+	// Sparse numbering (an anthology with a few numbers up to 496) is not a
+	// gap: at least half of the 1..max range must be present.
+	if float64(numbered)/float64(e.max) < 0.5 {
+		return SeriesGap{}, false
+	}
+
+	g := SeriesGap{ID: id, Title: e.title, Books: e.total, Numbered: numbered, Max: e.max}
+	for n := int64(1); n <= e.max; n++ {
+		if e.numbers[n] {
+			continue
+		}
+		g.MissingCount++
+		if len(g.Missing) < missingLimit {
+			g.Missing = append(g.Missing, n)
+		}
+	}
+	return g, g.MissingCount > 0
+}
+
+// SeriesGaps lists series with missing numbers, the worst first.
+func (s *Store) SeriesGaps(ctx context.Context, limit, offset int) ([]SeriesGap, int64, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	if offset < 0 {
+		offset = 0
+	}
+
+	m, err := s.seriesNumberMap(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	all := []SeriesGap{}
+	for id, e := range m {
+		if g, ok := e.gap(id, 300); ok {
+			all = append(all, g)
+		}
+	}
+	sort.Slice(all, func(i, j int) bool {
+		if all[i].MissingCount != all[j].MissingCount {
+			return all[i].MissingCount > all[j].MissingCount
+		}
+		return all[i].Title < all[j].Title
+	})
+
+	total := int64(len(all))
+	if offset >= len(all) {
+		return []SeriesGap{}, total, nil
+	}
+	end := offset + limit
+	if end > len(all) {
+		end = len(all)
+	}
+	return all[offset:end], total, nil
+}
+
+// SeriesGapFor returns gaps of one series.
+func (s *Store) SeriesGapFor(ctx context.Context, seriesID int64) (SeriesGap, error) {
+	var numbers []int64
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT CAST(series_sort AS INTEGER) FROM books
+		WHERE series_id = ? AND status = 0 AND missing = 0
+		  AND series_sort >= 1 AND series_sort <= 500
+		  AND series_sort = CAST(series_sort AS INTEGER)`, seriesID)
+	if err != nil {
+		return SeriesGap{}, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var n int64
+		if err := rows.Scan(&n); err != nil {
+			return SeriesGap{}, err
+		}
+		numbers = append(numbers, n)
+	}
+	if err := rows.Err(); err != nil {
+		return SeriesGap{}, err
+	}
+
+	var title string
+	var total int64
+	if err := s.db.QueryRowContext(ctx, `
+		SELECT s.title, count(b.id) FROM series s LEFT JOIN books b
+		ON b.series_id = s.id AND b.status = 0 AND b.missing = 0
+		WHERE s.id = ? GROUP BY s.id`, seriesID).Scan(&title, &total); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return SeriesGap{}, ErrNotFound
+		}
+		return SeriesGap{}, err
+	}
+
+	e := &seriesNumbers{title: title, numbers: map[int64]bool{}, total: total}
+	for _, n := range numbers {
+		e.numbers[n] = true
+		if n > e.max {
+			e.max = n
+		}
+	}
+	g, _ := e.gap(seriesID, 300)
+	return g, nil
+}
+
 type SeriesInfo struct {
 	ID    int64  `json:"id"`
 	Title string `json:"title"`

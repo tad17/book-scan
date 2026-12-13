@@ -98,7 +98,9 @@ func New(opts Options) *fiber.App {
 	api.Get("/authors/:id", h.author)
 	api.Get("/authors/:id/books", h.authorBooks)
 	api.Get("/series", h.seriesList)
+	api.Get("/series/gaps", h.seriesGaps)
 	api.Get("/series/:id", h.seriesByID)
+	api.Get("/series/:id/gaps", h.seriesGap)
 	api.Get("/series/:id/books", h.seriesBooks)
 	api.Get("/duplicates", h.duplicates)
 	api.Post("/duplicates/quarantine", h.quarantineGroup)
@@ -463,6 +465,32 @@ func (h *handlers) seriesList(c fiber.Ctx) error {
 		return err
 	}
 	return c.JSON(fiber.Map{"items": items, "total": total})
+}
+
+func (h *handlers) seriesGaps(c fiber.Ctx) error {
+	limit, _ := strconv.Atoi(c.Query("limit", "50"))
+	offset, _ := strconv.Atoi(c.Query("offset", "0"))
+
+	items, total, err := h.store.SeriesGaps(c.Context(), limit, offset)
+	if err != nil {
+		return err
+	}
+	return c.JSON(fiber.Map{"items": items, "total": total})
+}
+
+func (h *handlers) seriesGap(c fiber.Ctx) error {
+	id, err := strconv.ParseInt(c.Params("id"), 10, 64)
+	if err != nil {
+		return badRequest("invalid id")
+	}
+	gap, err := h.store.SeriesGapFor(c.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "series not found"})
+	}
+	if err != nil {
+		return err
+	}
+	return c.JSON(gap)
 }
 
 func (h *handlers) seriesByID(c fiber.Ctx) error {
