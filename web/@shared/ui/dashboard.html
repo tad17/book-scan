@@ -2,20 +2,20 @@
 
 <script>
   import { getJSON, postJSON, deleteJSON } from 'api'
-  import { num, bytes } from 'format'
+  import { num, bytes, plural } from 'format'
 </script>
 
 <section :is="dashboard">
 
   <div class="stats">
     <article class="tile">
-      <b>{ books }</b><span>книг</span>
+      <b>{ books }</b><span>{ booksWord }</span>
     </article>
     <article class="tile">
-      <b>{ authors }</b><span>авторов</span>
+      <b>{ authors }</b><span>{ authorsWord }</span>
     </article>
     <article class="tile">
-      <b>{ series }</b><span>серий</span>
+      <b>{ series }</b><span>{ seriesWord }</span>
     </article>
     <article class="tile">
       <b>{ size }</b><span>на диске</span>
@@ -26,6 +26,7 @@
     <header>
       <h2>Каталоги</h2>
       <small class="muted">обложки: { covers } · языков: { languages } · ошибок: { issues }</small>
+      <a href="/scan/" :if="roots.length">Сканировать</a>
     </header>
 
     <ul class="roots" :if="roots.length">
@@ -42,7 +43,8 @@
 
     <div class="empty" :if="needsScan">
       <h3>Готово к сканированию</h3>
-      <p>Каталоги добавлены. Запуск скана с живым прогрессом — следующий шаг (M1).</p>
+      <p>Каталоги добавлены — запустите первый скан, чтобы собрать метаданные.</p>
+      <p><a class="button" href="/scan/">Перейти к сканированию</a></p>
     </div>
 
     <form :onsubmit="add">
@@ -62,6 +64,9 @@
     this.covers = '—'
     this.languages = '—'
     this.issues = '—'
+    this.booksWord = 'книг'
+    this.authorsWord = 'авторов'
+    this.seriesWord = 'серий'
     this.roots = []
     this.nothing = false
     this.needsScan = false
@@ -83,6 +88,9 @@
           authors: num(stats.authors),
           series: num(stats.series),
           size: bytes(stats.totalBytes),
+          booksWord: plural(stats.books, 'книга', 'книги', 'книг'),
+          authorsWord: plural(stats.authors, 'автор', 'автора', 'авторов'),
+          seriesWord: plural(stats.series, 'серия', 'серии', 'серий'),
           covers: num(stats.withCovers),
           languages: num(stats.languages),
           issues: num(stats.issues),

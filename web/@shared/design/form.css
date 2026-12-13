@@ -54,6 +54,23 @@
     cursor: default;
   }
 
+  .button.ghost {
+    border-color: var(--line-strong);
+    background: transparent;
+    color: var(--ink);
+    box-shadow: none;
+  }
+
+  .button.ghost:hover {
+    background: var(--surface-2);
+    filter: none;
+  }
+
+  .button.small {
+    padding: 0.35rem 0.8rem;
+    font-size: var(--text-xs);
+  }
+
   /*
    * Customizable <select> (Chromium 135+): the native picker becomes a real
    * popover we can style. Older browsers keep the platform control.

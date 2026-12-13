@@ -205,6 +205,22 @@ func (s *Store) Roots(ctx context.Context) ([]Root, error) {
 	return out, rows.Err()
 }
 
+// Root returns one library directory.
+func (s *Store) Root(ctx context.Context, id int64) (Root, error) {
+	var r Root
+	var enabled int
+	err := s.db.QueryRowContext(ctx, `SELECT id, path, enabled FROM roots WHERE id = ?`, id).
+		Scan(&r.ID, &r.Path, &enabled)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Root{}, ErrNotFound
+	}
+	if err != nil {
+		return Root{}, err
+	}
+	r.Enabled = enabled != 0
+	return r, nil
+}
+
 // AddRoot inserts (or re-enables) a library directory.
 func (s *Store) AddRoot(ctx context.Context, path string) (Root, error) {
 	path = filepath.Clean(strings.TrimSpace(path))
@@ -259,14 +275,14 @@ func (s *Store) Stats(ctx context.Context) (Stats, error) {
 	var st Stats
 	row := s.db.QueryRowContext(ctx, `
 		SELECT
-			(SELECT count(*) FROM books),
+			(SELECT count(*) FROM books WHERE status = 0),
 			(SELECT count(*) FROM authors),
 			(SELECT count(*) FROM series),
 			(SELECT count(*) FROM genres),
 			(SELECT count(*) FROM books WHERE cover_binary_id IS NOT NULL AND cover_binary_id <> ''),
 			(SELECT count(*) FROM scan_issues),
-			(SELECT coalesce(sum(size), 0) FROM books),
-			(SELECT count(DISTINCT lang) FROM books WHERE lang IS NOT NULL AND lang <> ''),
+			(SELECT coalesce(sum(size), 0) FROM books WHERE status = 0),
+			(SELECT count(DISTINCT lang) FROM books WHERE status = 0 AND lang IS NOT NULL AND lang <> ''),
 			(SELECT coalesce(max(finished_at), 0) FROM scans WHERE state = 'done')`)
 	if err := row.Scan(&st.Books, &st.Authors, &st.Series, &st.Genres,
 		&st.WithCovers, &st.Issues, &st.TotalBytes, &st.Languages, &st.LastScanAt); err != nil {

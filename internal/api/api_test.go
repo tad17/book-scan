@@ -5,13 +5,16 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/gofiber/fiber/v3"
 
+	scanpkg "github.com/tad17/book-scan/internal/scan"
 	"github.com/tad17/book-scan/internal/store"
 )
 
@@ -24,7 +27,11 @@ func newTestApp(t *testing.T) *fiber.App {
 	}
 	t.Cleanup(func() { st.Close() })
 
-	return New(Options{Store: st, Version: "test"})
+	return New(Options{
+		Store:   st,
+		Scans:   scanpkg.New(st, scanpkg.Config{Workers: 1, Batch: 10}),
+		Version: "test",
+	})
 }
 
 func request(t *testing.T, app *fiber.App, method, target string, body string) *http.Response {
@@ -163,6 +170,107 @@ func TestUnknownAPI(t *testing.T) {
 	}
 	if ct := resp.Header.Get("Content-Type"); !strings.Contains(ct, "json") {
 		t.Errorf("content-type = %q, want json", ct)
+	}
+}
+
+func TestScanEndpoints(t *testing.T) {
+	app := newTestApp(t)
+	dir := t.TempDir()
+
+	book := `<?xml version="1.0" encoding="utf-8"?>
+<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0">
+  <description><title-info>
+    <genre>sf</genre><author><first-name>Иван</first-name><last-name>Петров</last-name></author>
+    <book-title>Тестовая книга</book-title><lang>ru</lang>
+  </title-info></description>
+  <body><section><p>` + strings.Repeat("текст ", 500) + `</p></section></body>
+</FictionBook>`
+	if err := os.WriteFile(filepath.Join(dir, "one.fb2"), []byte(book), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	body, _ := json.Marshal(addRootRequest{Path: dir})
+	resp := request(t, app, http.MethodPost, "/api/roots", string(body))
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("add root status = %d", resp.StatusCode)
+	}
+	var root store.Root
+	if err := json.NewDecoder(resp.Body).Decode(&root); err != nil {
+		t.Fatal(err)
+	}
+
+	resp = request(t, app, http.MethodPost, "/api/scans", `{"rootId":`+itoa(root.ID)+`}`)
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("start scan status = %d", resp.StatusCode)
+	}
+	var p scanpkg.Progress
+	if err := json.NewDecoder(resp.Body).Decode(&p); err != nil {
+		t.Fatal(err)
+	}
+	if p.ScanID == 0 {
+		t.Fatal("scan id is zero")
+	}
+
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		resp = request(t, app, http.MethodGet, "/api/scans/"+itoa(p.ScanID), "")
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("get scan status = %d", resp.StatusCode)
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&p); err != nil {
+			t.Fatal(err)
+		}
+		if p.State != "running" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("scan did not finish")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	if p.State != "done" || p.Seen != 1 || p.New != 1 {
+		t.Errorf("progress = %+v", p)
+	}
+
+	resp = request(t, app, http.MethodGet, "/api/scans", "")
+	var list struct {
+		Items []store.ScanRow `json:"items"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Items) != 1 || list.Items[0].RootPath != dir {
+		t.Errorf("scans = %+v", list.Items)
+	}
+
+	resp = request(t, app, http.MethodGet, "/api/issues", "")
+	var issues struct {
+		Items []store.Issue `json:"items"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&issues); err != nil {
+		t.Fatal(err)
+	}
+	if len(issues.Items) != 0 {
+		t.Errorf("issues = %+v", issues.Items)
+	}
+
+	resp = request(t, app, http.MethodPost, "/api/scans", `{"rootId":9999}`)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("unknown root status = %d", resp.StatusCode)
+	}
+
+	// A finished job still streams its final state.
+	r := httptest.NewRequest(http.MethodGet, "/api/scans/"+itoa(p.ScanID)+"/events", nil)
+	r.Host = "127.0.0.1:8787"
+	sseResp, err := app.Test(r, fiber.TestConfig{Timeout: 5 * time.Second})
+	if err != nil {
+		t.Fatalf("sse: %v", err)
+	}
+	defer sseResp.Body.Close()
+	stream, _ := io.ReadAll(sseResp.Body)
+	if !strings.Contains(string(stream), "data:") || !strings.Contains(string(stream), `"done"`) {
+		t.Errorf("sse stream = %q", stream)
 	}
 }
 

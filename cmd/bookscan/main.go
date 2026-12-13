@@ -19,6 +19,7 @@ import (
 
 	"github.com/tad17/book-scan/internal/api"
 	"github.com/tad17/book-scan/internal/config"
+	scanpkg "github.com/tad17/book-scan/internal/scan"
 	"github.com/tad17/book-scan/internal/store"
 	"github.com/tad17/book-scan/internal/version"
 	"github.com/tad17/book-scan/internal/webui"
@@ -40,6 +41,8 @@ func run(args []string) error {
 	switch cmd {
 	case "serve", "dev":
 		return serve(args)
+	case "scan":
+		return scanCommand(args)
 	case "doctor":
 		return doctor(args)
 	case "help", "-h", "--help":
@@ -55,6 +58,7 @@ func usage() {
 
 Usage:
   bookscan serve  [flags]   запустить локальный сервер (по умолчанию)
+  bookscan scan   [paths]   просканировать каталоги в базу (без сервера)
   bookscan doctor [flags]   диагностика окружения и базы
   bookscan help
 
@@ -148,6 +152,7 @@ func serve(args []string) error {
 
 	app := api.New(api.Options{
 		Store:   st,
+		Scans:   scanpkg.New(st, scanpkg.Config{Workers: cfg.Scan.Workers, Batch: cfg.Scan.Batch, Hash: cfg.Scan.Hash}),
 		UI:      ui,
 		Dev:     cfg.Dev,
 		Version: version.Version,
@@ -184,6 +189,116 @@ func serve(args []string) error {
 		return app.ShutdownWithTimeout(5 * time.Second)
 	}
 	return nil
+}
+
+// scanCommand runs a scan synchronously, printing progress to stderr.
+func scanCommand(args []string) error {
+	fs := flag.NewFlagSet("scan", flag.ExitOnError)
+	configPath := fs.String("config", "", "path to book-scan.yaml")
+	dbPath := fs.String("db", "", "SQLite database path")
+	full := fs.Bool("full", false, "re-parse unchanged files")
+	hash := fs.Bool("hash", false, "compute sha256")
+	fs.Usage = func() {
+		fmt.Fprintln(os.Stderr, "Usage: bookscan scan [flags] [dir...]")
+		fs.PrintDefaults()
+	}
+	fs.Parse(args)
+
+	cfg, err := config.Load(*configPath)
+	if err != nil {
+		return err
+	}
+	if *dbPath != "" {
+		cfg.DB = *dbPath
+	}
+	cfg.Normalize()
+
+	st, err := store.Open(cfg.DB)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+
+	ctx := context.Background()
+	paths := fs.Args()
+
+	var rootIDs []int64
+	for _, p := range paths {
+		root, err := st.AddRoot(ctx, p)
+		if err != nil {
+			return err
+		}
+		rootIDs = append(rootIDs, root.ID)
+	}
+	for _, p := range cfg.Roots {
+		if _, err := st.AddRoot(ctx, p); err != nil {
+			return err
+		}
+	}
+
+	if len(rootIDs) == 0 && len(cfg.Roots) == 0 {
+		all, err := st.Roots(ctx)
+		if err != nil {
+			return err
+		}
+		if len(all) == 0 {
+			return errors.New("scan: no roots given and none configured")
+		}
+	}
+
+	runner := scanpkg.New(st, scanpkg.Config{Workers: cfg.Scan.Workers, Batch: cfg.Scan.Batch, Hash: cfg.Scan.Hash})
+
+	req := scanpkg.Request{Full: *full, Hash: *hash}
+	if len(rootIDs) == 1 {
+		req.RootID = rootIDs[0]
+	}
+
+	job, err := runner.Start(req)
+	if err != nil {
+		return err
+	}
+
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+
+	last := time.Now()
+	for {
+		select {
+		case <-job.Done():
+			p := job.Snapshot()
+			fmt.Printf("\r%s\n", progressLine(p))
+			fmt.Printf("готово: %s · %d файлов за %s · ошибок %d · нет на диске %d\n",
+				p.State, p.Seen, time.Duration(p.ElapsedMs)*time.Millisecond,
+				p.Failed, p.Missing)
+			if p.Error != "" {
+				fmt.Println("предупреждения:", p.Error)
+			}
+			return nil
+		case <-ticker.C:
+			p := job.Snapshot()
+			if time.Since(last) > 200*time.Millisecond {
+				fmt.Printf("\r%s", progressLine(p))
+				last = time.Now()
+			}
+		}
+	}
+}
+
+func progressLine(p scanpkg.Progress) string {
+	line := fmt.Sprintf("  просканировано %d · новых %d · обновлено %d · пропущено %d · ошибок %d · %d файлов/с",
+		p.Seen, p.New, p.Updated, p.Skipped, p.Failed, p.Rate)
+	if p.Current != "" {
+		line += "  " + truncate(p.Current, 60)
+	}
+	return line
+}
+
+func truncate(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return "…" + string(r[len(r)-n:])
 }
 
 func doctor(args []string) error {

@@ -1,0 +1,221 @@
+<!doctype dhtml lib>
+
+<script>
+  import { getJSON, postJSON } from 'api'
+  import { num, duration } from 'format'
+</script>
+
+<section :is="scan-panel">
+
+  <section class="panel">
+    <header>
+      <h2>Каталоги</h2>
+      <small class="muted" :if="lastLabel">{ lastLabel }</small>
+    </header>
+
+    <ul class="roots" :if="roots.length">
+      <li :each="r in roots">
+        <code>{ r.path }</code>
+        <button class="button small ghost" type="button" :onclick="start(r)" :disabled="running">Сканировать</button>
+      </li>
+    </ul>
+
+    <p :else class="muted">Каталогов нет. <a href="/">Добавьте на дашборде</a>.</p>
+
+    <label class="check">
+      <input type="checkbox" name="full" :disabled="running">
+      Полный скан — перечитывать даже неизменённые файлы
+    </label>
+
+    <p>
+      <button class="button" type="button" :onclick="startAll" :disabled="running || !roots.length">Сканировать всё</button>
+    </p>
+  </section>
+
+  <section class="panel" :if="scanId">
+    <header>
+      <h2>{ stateLabel }</h2>
+      <small class="muted">{ modeLabel } · { elapsed } · { rate } файлов/с</small>
+    </header>
+
+    <progress :if="running"></progress>
+    <progress value="100" max="100" :else></progress>
+
+    <div class="counters">
+      <article class="tile"><b>{ seen }</b><span>просмотрено</span></article>
+      <article class="tile"><b>{ added }</b><span>новых</span></article>
+      <article class="tile"><b>{ updated }</b><span>обновлено</span></article>
+      <article class="tile"><b>{ skipped }</b><span>пропущено</span></article>
+      <article class="tile"><b>{ failed }</b><span>ошибок</span></article>
+      <article class="tile"><b>{ missing }</b><span>нет на диске</span></article>
+    </div>
+
+    <p class="current muted" :if="running && current">{ current }</p>
+
+    <p :if="running">
+      <button class="button ghost" type="button" :onclick="cancel">Остановить</button>
+    </p>
+
+    <p class="error" :if="error">{ error }</p>
+  </section>
+
+  <section class="panel" :if="issues.length">
+    <header>
+      <h2>Ошибки разбора</h2>
+      <small class="muted">последние { issues.length }</small>
+    </header>
+
+    <ul class="issues">
+      <li :each="it in issues">
+        <code>{ it.relPath }</code>
+        <span class="muted">{ it.message }</span>
+      </li>
+    </ul>
+  </section>
+
+  <script>
+    this.roots = []
+    this.scanId = 0
+    this.state = ''
+    this.stateLabel = ''
+    this.modeLabel = ''
+    this.running = false
+    this.current = ''
+    this.seen = '0'
+    this.added = '0'
+    this.updated = '0'
+    this.skipped = '0'
+    this.failed = '0'
+    this.missing = '0'
+    this.rate = '0'
+    this.elapsed = '0 с'
+    this.error = ''
+    this.lastLabel = ''
+    this.issues = []
+    this.source = null
+
+    async mounted() {
+      await this.load()
+      await this.restoreLast()
+    }
+
+    async load() {
+      try {
+        const [roots, issues] = await Promise.all([
+          getJSON('/api/roots'),
+          getJSON('/api/issues?limit=100'),
+        ])
+        this.update({ roots: roots.items ?? [], issues: issues.items ?? [] })
+      } catch (e) {
+        this.update({ error: 'Нет связи с API: ' + e.message })
+      }
+    }
+
+    async restoreLast() {
+      try {
+        const list = await getJSON('/api/scans?limit=1')
+        const row = list.items?.[0]
+        if (!row) return
+
+        const p = await getJSON('/api/scans/' + row.id)
+        this.update(this.view(p))
+        this.update({ lastLabel: 'последний скан: ' + this.stamp(p) })
+
+        if (p.state === 'running') this.follow(p.scanId)
+      } catch (e) {
+        // A fresh database has no scans; that is not an error.
+      }
+    }
+
+    stamp(p) {
+      if (!p.startedAt) return ''
+      return new Date(p.startedAt * 1000).toLocaleString('ru-RU')
+    }
+
+    view(p) {
+      const labels = {
+        running: 'Идёт сканирование',
+        done: 'Готово',
+        canceled: 'Остановлено',
+        failed: 'Ошибка',
+      }
+
+      return {
+        scanId: p.scanId,
+        state: p.state,
+        stateLabel: labels[p.state] ?? p.state,
+        modeLabel: p.mode === 'full' ? 'полный' : 'инкрементальный',
+        running: p.state === 'running',
+        seen: num(p.seen),
+        added: num(p.new),
+        updated: num(p.updated),
+        skipped: num(p.skipped),
+        failed: num(p.failed),
+        missing: num(p.missing),
+        current: p.current ?? '',
+        rate: num(p.rate),
+        elapsed: duration(p.elapsedMs),
+        error: p.error ?? '',
+      }
+    }
+
+    full() {
+      return this.root.querySelector('input[name="full"]')?.checked ?? false
+    }
+
+    async start(root) {
+      await this.launch({ rootId: root.id, full: this.full() })
+    }
+
+    async startAll() {
+      await this.launch({ full: this.full() })
+    }
+
+    async launch(body) {
+      if (this.source) {
+        this.source.close()
+        this.source = null
+      }
+
+      try {
+        const p = await postJSON('/api/scans', body)
+        this.update(this.view(p))
+        this.follow(p.scanId)
+      } catch (e) {
+        this.update({ error: e.message })
+      }
+    }
+
+    follow(scanId) {
+      const es = new EventSource(`/api/scans/${scanId}/events`)
+      this.source = es
+
+      es.onmessage = e => {
+        const p = JSON.parse(e.data)
+        this.update(this.view(p))
+        if (p.state !== 'running') {
+          es.close()
+          this.source = null
+          this.update({ lastLabel: 'последний скан: ' + this.stamp(p) })
+          this.load()
+        }
+      }
+
+      es.onerror = () => {
+        es.close()
+        this.source = null
+        this.update({ error: 'Соединение с прогрессом прервано', running: false })
+      }
+    }
+
+    async cancel() {
+      if (!this.scanId) return
+      try {
+        await postJSON(`/api/scans/${this.scanId}/cancel`, {})
+      } catch (e) {
+        this.update({ error: e.message })
+      }
+    }
+  </script>
+
+</section>

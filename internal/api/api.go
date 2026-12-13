@@ -17,13 +17,16 @@ import (
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/gofiber/fiber/v3/middleware/recover"
+	"github.com/gofiber/fiber/v3/middleware/sse"
 
+	"github.com/tad17/book-scan/internal/scan"
 	"github.com/tad17/book-scan/internal/store"
 )
 
 // Options wires the server together.
 type Options struct {
 	Store   *store.Store
+	Scans   *scan.Runner
 	UI      fs.FS // nil when the UI has not been built yet
 	Dev     bool
 	Version string
@@ -31,6 +34,7 @@ type Options struct {
 
 type handlers struct {
 	store   *store.Store
+	scans   *scan.Runner
 	ui      fs.FS
 	dev     bool
 	version string
@@ -41,6 +45,7 @@ type handlers struct {
 func New(opts Options) *fiber.App {
 	h := &handlers{
 		store:   opts.Store,
+		scans:   opts.Scans,
 		ui:      opts.UI,
 		dev:     opts.Dev,
 		version: opts.Version,
@@ -63,6 +68,12 @@ func New(opts Options) *fiber.App {
 	api.Get("/roots", h.roots)
 	api.Post("/roots", h.addRoot)
 	api.Delete("/roots/:id", h.removeRoot)
+	api.Post("/scans", h.startScan)
+	api.Get("/scans", h.listScans)
+	api.Get("/scans/:id", h.getScan)
+	api.Post("/scans/:id/cancel", h.cancelScan)
+	api.Get("/scans/:id/events", h.scanEvents)
+	api.Get("/issues", h.issues)
 
 	// Unknown /api routes must not fall through to the SPA shell.
 	api.Use(func(c fiber.Ctx) error {
@@ -138,6 +149,163 @@ func (h *handlers) removeRoot(c fiber.Ctx) error {
 		return err
 	}
 	return c.SendStatus(http.StatusNoContent)
+}
+
+type startScanRequest struct {
+	RootID int64 `json:"rootId"`
+	Full   bool  `json:"full"`
+	Hash   bool  `json:"hash"`
+}
+
+func (h *handlers) startScan(c fiber.Ctx) error {
+	if h.scans == nil {
+		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "scanner is not configured"})
+	}
+
+	var req startScanRequest
+	if body := c.Body(); len(body) > 0 {
+		if err := json.Unmarshal(body, &req); err != nil {
+			return badRequest("invalid JSON: " + err.Error())
+		}
+	}
+
+	job, err := h.scans.Start(scan.Request{RootID: req.RootID, Full: req.Full, Hash: req.Hash})
+	switch {
+	case errors.Is(err, scan.ErrBusy):
+		return c.Status(http.StatusConflict).JSON(fiber.Map{"error": "another scan is running"})
+	case errors.Is(err, scan.ErrNoRoots):
+		return badRequest("no library roots configured")
+	case errors.Is(err, store.ErrNotFound):
+		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "root not found"})
+	case err != nil:
+		return err
+	}
+
+	return c.Status(http.StatusAccepted).JSON(job.Snapshot())
+}
+
+func (h *handlers) getScan(c fiber.Ctx) error {
+	id, err := strconv.ParseInt(c.Params("id"), 10, 64)
+	if err != nil {
+		return badRequest("invalid id")
+	}
+
+	if h.scans != nil {
+		if job := h.scans.Job(id); job != nil {
+			return c.JSON(job.Snapshot())
+		}
+	}
+
+	row, err := h.store.Scan(c.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "scan not found"})
+	}
+	if err != nil {
+		return err
+	}
+	return c.JSON(progressFromRow(row))
+}
+
+func (h *handlers) listScans(c fiber.Ctx) error {
+	limit, _ := strconv.Atoi(c.Query("limit", "20"))
+	rows, err := h.store.Scans(c.Context(), limit)
+	if err != nil {
+		return err
+	}
+	return c.JSON(fiber.Map{"items": rows})
+}
+
+func (h *handlers) cancelScan(c fiber.Ctx) error {
+	id, err := strconv.ParseInt(c.Params("id"), 10, 64)
+	if err != nil {
+		return badRequest("invalid id")
+	}
+
+	if h.scans == nil {
+		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "scanner is not configured"})
+	}
+	job := h.scans.Job(id)
+	if job == nil {
+		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "scan not found"})
+	}
+
+	job.Cancel()
+	return c.Status(http.StatusAccepted).JSON(job.Snapshot())
+}
+
+func (h *handlers) issues(c fiber.Ctx) error {
+	limit, _ := strconv.Atoi(c.Query("limit", "100"))
+	items, err := h.store.Issues(c.Context(), limit)
+	if err != nil {
+		return err
+	}
+	return c.JSON(fiber.Map{"items": items})
+}
+
+// scanEvents streams live progress. The SSE middleware sets the headers; the
+// job is resolved first so an unknown id still gets a JSON 404.
+func (h *handlers) scanEvents(c fiber.Ctx) error {
+	id, err := strconv.ParseInt(c.Params("id"), 10, 64)
+	if err != nil {
+		return badRequest("invalid id")
+	}
+	if h.scans == nil {
+		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "scanner is not configured"})
+	}
+	job := h.scans.Job(id)
+	if job == nil {
+		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "scan not found"})
+	}
+
+	return sse.New(sse.Config{
+		HeartbeatInterval: 10 * time.Second,
+		Handler: func(c fiber.Ctx, stream *sse.Stream) error {
+			ticker := time.NewTicker(300 * time.Millisecond)
+			defer ticker.Stop()
+
+			for {
+				p := job.Snapshot()
+				if err := stream.Event(sse.Event{Data: p}); err != nil {
+					return err
+				}
+				if p.State != "running" {
+					return nil
+				}
+
+				select {
+				case <-stream.Done():
+					return nil
+				case <-ticker.C:
+				}
+			}
+		},
+	})(c)
+}
+
+func progressFromRow(r store.ScanRow) scan.Progress {
+	p := scan.Progress{
+		ScanID:    r.ID,
+		State:     r.State,
+		Mode:      r.Mode,
+		Root:      r.RootPath,
+		Seen:      r.Seen,
+		New:       r.New,
+		Updated:   r.Updated,
+		Skipped:   r.Skipped,
+		Failed:    r.Failed,
+		Missing:   r.Missing,
+		StartedAt: r.StartedAt,
+	}
+	if r.FinishedAt != nil {
+		p.FinishedAt = *r.FinishedAt
+		if p.FinishedAt >= p.StartedAt {
+			p.ElapsedMs = (p.FinishedAt - p.StartedAt) * 1000
+		}
+	}
+	if p.ElapsedMs > 0 {
+		p.Rate = p.Seen * 1000 / p.ElapsedMs
+	}
+	return p
 }
 
 // serveUI serves the production build. It mimics a static file server with
