@@ -137,7 +137,7 @@ func (s *Store) WriteBooks(ctx context.Context, items []BookRecord) error {
 
 	genreStmt, err := tx.PrepareContext(ctx, `
 		INSERT INTO genres (code, title) VALUES (?,?)
-		ON CONFLICT(code) DO UPDATE SET code = excluded.code
+		ON CONFLICT(code) DO UPDATE SET title = excluded.title
 		RETURNING id`)
 	if err != nil {
 		return err
@@ -392,6 +392,115 @@ func genreTitle(code string) string {
 	return code
 }
 
+// BackfillAuthorNames normalizes whitespace inside author names, which older
+// scans stored verbatim from FB2 (double spaces are common).
+func (s *Store) BackfillAuthorNames(ctx context.Context) (int64, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, display_name FROM authors`)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+
+	type pair struct {
+		id   int64
+		name string
+		sort string
+	}
+	var updates []pair
+	for rows.Next() {
+		var id int64
+		var name string
+		if err := rows.Scan(&id, &name); err != nil {
+			return 0, err
+		}
+		if clean := strings.Join(strings.Fields(name), " "); clean != name {
+			updates = append(updates, pair{id, clean, sortName(clean)})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	if len(updates) == 0 {
+		return 0, nil
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	stmt, err := tx.PrepareContext(ctx, `UPDATE authors SET display_name = ?, sort_name = ? WHERE id = ?`)
+	if err != nil {
+		return 0, err
+	}
+	defer stmt.Close()
+
+	for _, u := range updates {
+		if _, err := stmt.ExecContext(ctx, u.name, u.sort, u.id); err != nil {
+			return 0, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return int64(len(updates)), nil
+}
+
+// BackfillGenreTitles refreshes labels after the mapping changes. Titles live
+// in the database, so a new mapping must be applied to existing rows too.
+func (s *Store) BackfillGenreTitles(ctx context.Context) (int64, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, code, coalesce(title,'') FROM genres`)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+
+	type pair struct {
+		id    int64
+		title string
+	}
+	var updates []pair
+	for rows.Next() {
+		var id int64
+		var code, title string
+		if err := rows.Scan(&id, &code, &title); err != nil {
+			return 0, err
+		}
+		if want := genreTitle(code); want != title {
+			updates = append(updates, pair{id, want})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	if len(updates) == 0 {
+		return 0, nil
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	stmt, err := tx.PrepareContext(ctx, `UPDATE genres SET title = ? WHERE id = ?`)
+	if err != nil {
+		return 0, err
+	}
+	defer stmt.Close()
+
+	for _, u := range updates {
+		if _, err := stmt.ExecContext(ctx, u.title, u.id); err != nil {
+			return 0, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return int64(len(updates)), nil
+}
+
 var genreTitles = map[string]string{
 	"sf":                 "Научная фантастика",
 	"fantasy":            "Фэнтези",
@@ -437,4 +546,23 @@ var genreTitles = map[string]string{
 	"det_political":      "Политический детектив",
 	"det_espionage":      "Шпионский детектив",
 	"humor_fantasy":      "Юмористическое фэнтези",
+	"litrpg":             "ЛитРПГ",
+	"sf_fantasy":         "Фэнтези",
+	"sf_action":          "Фантастический боевик",
+	"sf_etc":             "Фантастика",
+	"sf_space":           "Космическая фантастика",
+	"sf_cyberpunk":       "Киберпанк",
+	"sf_postapocalyptic": "Постапокалипсис",
+	"popadanets":         "Попаданцы",
+	"alternate_history":  "Альтернативная история",
+	"prose_military":     "Военная проза",
+	"det_history":        "Исторический детектив",
+	"det_hard":           "Крутой детектив",
+	"det_psycho":         "Психологический детектив",
+	"det_maniac":         "Маньяки",
+	"det_short":          "Детективный рассказ",
+	"children_sf":        "Детская фантастика",
+	"nonfiction":         "Нон-фикшн",
+	"religion_esoteric":  "Эзотерика",
+	"self_help":          "Саморазвитие",
 }

@@ -1,0 +1,288 @@
+<!doctype dhtml lib>
+
+<script>
+  import { getJSON, postJSON } from 'api'
+  import { num, plural } from 'format'
+</script>
+
+<section :is="library-app">
+
+  <form class="toolbar" :onsubmit="apply">
+    <div class="row">
+      <input type="search" name="q" value="{ q }" placeholder="Название, автор, аннотация…"
+        aria-label="Поиск по библиотеке">
+      <button class="button" type="submit">Найти</button>
+      <a class="button ghost" href="/library/" :if="hasFilters">Сбросить</a>
+    </div>
+
+    <div class="row">
+      <select name="genre" :onchange="apply" aria-label="Жанр">
+        <option value="">Все жанры</option>
+        <option :each="g in facets.genres" value="{ g.value }" selected="{ g.value === genre }">
+          { g.title } · { g.count }
+        </option>
+      </select>
+
+      <select name="lang" :onchange="apply" aria-label="Язык">
+        <option value="">Все языки</option>
+        <option :each="l in facets.languages" value="{ l.value }" selected="{ l.value === lang }">
+          { l.title } · { l.count }
+        </option>
+      </select>
+
+      <select name="tag" :onchange="apply" aria-label="Тег" :if="facets.tags.length">
+        <option value="">Все теги</option>
+        <option :each="t in facets.tags" value="{ t.value }" selected="{ t.value === tag }">
+          { t.title } · { t.count }
+        </option>
+      </select>
+
+      <select name="sort" :onchange="apply" aria-label="Сортировка">
+        <option value="title" selected="{ sort === 'title' }">По названию</option>
+        <option value="year" selected="{ sort === 'year' }">По году</option>
+        <option value="added" selected="{ sort === 'added' }">Сначала новые</option>
+        <option value="size" selected="{ sort === 'size' }">По размеру</option>
+      </select>
+
+      <input type="number" name="yearFrom" value="{ yearFrom }" placeholder="с год" min="1000" max="2100"
+        aria-label="Год от">
+      <input type="number" name="yearTo" value="{ yearTo }" placeholder="по год" min="1000" max="2100"
+        aria-label="Год до">
+    </div>
+  </form>
+
+  <div class="catalog-head">
+    <p class="muted">{ totalLabel }</p>
+    <small class="muted" :if="hasFilters">фильтры активны</small>
+  </div>
+
+  <ol class="books" :if="items.length">
+    <li :each="b in items">
+      <a class="card" href="{ '/book/?id=' + b.id }" :onclick="open($event, b)">
+        <div class="cover" --h="{ b.hue }">
+          <h3>{ b.title }</h3>
+          <small>{ b.year }</small>
+        </div>
+        <span class="card-title">{ b.authorsText }</span>
+        <small :if="b.seriesLabel">{ b.seriesLabel }</small>
+      </a>
+    </li>
+  </ol>
+
+  <div class="empty" :if="!items.length && !loading">
+    <h3>Ничего не найдено</h3>
+    <p :if="hasFilters">Попробуйте другой запрос или <a href="/library/">сбросьте фильтры</a>.</p>
+    <p :else>В библиотеке пока нет книг. <a href="/scan/">Запустите сканирование</a>.</p>
+  </div>
+
+  <p :if="next">
+    <button class="button ghost" type="button" :onclick="more" :disabled="loading">
+      { loading ? 'Загружаю…' : 'Показать ещё' }
+    </button>
+  </p>
+
+  <p class="error" :if="error">{ error }</p>
+
+  <dialog id="book" :if="book" :onclick="backdrop">
+    <header>
+      <h2>{ book.title }</h2>
+      <button class="plain" type="button" :onclick="close" aria-label="Закрыть">✕</button>
+    </header>
+
+    <div class="dialog-body">
+      <div class="cover" --h="{ book.hue }">
+        <h3>{ book.title }</h3>
+        <small>{ book.year }</small>
+      </div>
+
+      <div>
+        <p class="muted" :if="bookAuthors">{ bookAuthors }</p>
+        <p class="muted" :if="bookSeries">{ bookSeries }</p>
+
+        <ul class="chips" :if="book.tags.length">
+          <li class="chip" :each="t in book.tags" data-source="{ t.source }">{ t.name }</li>
+        </ul>
+
+        <div class="annotation" :if="book.annotation">{{ book.annotation }}</div>
+
+        <p class="error" :if="dialogError">{ dialogError }</p>
+
+        <div class="row">
+          <a class="button" href="{ '/book/?id=' + book.id }">Подробнее</a>
+          <button class="button ghost" type="button" :onclick="openFile(false)">Открыть файл</button>
+          <button class="button ghost" type="button" :onclick="openFile(true)">Показать в папке</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <script>
+    const hasAny = f => Object.values(f).some(v => v && v !== 'title')
+
+    const decorate = items => items.map(b => ({
+      ...b,
+      authorsText: (b.authors ?? []).join(', '),
+      seriesLabel: b.series ? (b.seriesNo ? b.series + ' · ' + b.seriesNo : b.series) : '',
+    }))
+
+    this.q = ''
+    this.genre = ''
+    this.lang = ''
+    this.tag = ''
+    this.sort = 'title'
+    this.yearFrom = ''
+    this.yearTo = ''
+    this.items = []
+    this.total = 0
+    this.totalLabel = 'Загрузка…'
+    this.next = ''
+    this.loading = false
+    this.error = ''
+    this.hasFilters = false
+    this.facets = { genres: [], languages: [], tags: [], yearMin: 0, yearMax: 0 }
+    this.book = null
+    this.bookAuthors = ''
+    this.bookSeries = ''
+    this.dialogError = ''
+
+    async mounted() {
+      this.readURL()
+      await this.load(true)
+    }
+
+    readURL() {
+      const params = new URLSearchParams(location.search)
+      this.q = params.get('q') ?? ''
+      this.genre = params.get('genre') ?? ''
+      this.lang = params.get('lang') ?? ''
+      this.tag = params.get('tag') ?? ''
+      this.sort = params.get('sort') ?? 'title'
+      this.yearFrom = params.get('yearFrom') ?? ''
+      this.yearTo = params.get('yearTo') ?? ''
+      this.hasFilters = hasAny(this.filters())
+    }
+
+    filters() {
+      return {
+        q: this.q,
+        genre: this.genre,
+        lang: this.lang,
+        tag: this.tag,
+        sort: this.sort,
+        yearFrom: this.yearFrom,
+        yearTo: this.yearTo,
+      }
+    }
+
+    params(extra = {}) {
+      const out = new URLSearchParams()
+      for (const [key, value] of Object.entries({ ...this.filters(), ...extra })) {
+        if (value && value !== 'title') out.set(key, value)
+      }
+      return out
+    }
+    async apply(event) {
+      event?.preventDefault?.()
+
+      const form = this.root.querySelector('form')
+      const data = new FormData(form)
+
+      this.update({
+        q: (data.get('q') ?? '').toString().trim(),
+        genre: (data.get('genre') ?? '').toString(),
+        lang: (data.get('lang') ?? '').toString(),
+        tag: (data.get('tag') ?? '').toString(),
+        sort: (data.get('sort') ?? 'title').toString(),
+        yearFrom: (data.get('yearFrom') ?? '').toString(),
+        yearTo: (data.get('yearTo') ?? '').toString(),
+      })
+      this.update({ hasFilters: hasAny(this.filters()) })
+
+      await this.load(true)
+    }
+
+    async load(reset) {
+      const seq = (this.seq ?? 0) + 1
+      this.seq = seq
+      this.update({ loading: true, error: '' })
+
+      const baseParams = this.params()
+      const pageParams = new URLSearchParams(baseParams)
+      if (!reset && this.next) pageParams.set('cursor', this.next)
+      pageParams.set('limit', '24')
+
+      try {
+        const page = await getJSON('/api/books?' + pageParams.toString())
+        if (this.seq !== seq) return
+
+        const items = decorate(page.items ?? [])
+        this.update({
+          items: reset ? items : [...this.items, ...items],
+          total: page.total ?? 0,
+          totalLabel: `${num(page.total ?? 0)} ${plural(page.total ?? 0, 'книга', 'книги', 'книг')}`,
+          next: page.next ?? '',
+          loading: false,
+        })
+
+        if (reset) {
+          const query = baseParams.toString()
+          history.replaceState(null, '', '/library/' + (query ? '?' + query : ''))
+
+          // Facets are slower than the page itself; fill them in after the
+          // list is on screen instead of blocking the first paint.
+          try {
+            const facets = await getJSON('/api/facets?' + baseParams.toString())
+            if (this.seq === seq) this.update({ facets })
+          } catch {}
+        }
+      } catch (e) {
+        if (this.seq !== seq) return
+        this.update({ loading: false, error: 'Не удалось загрузить каталог: ' + e.message })
+      }
+    }
+
+    async more() {
+      if (!this.next || this.loading) return
+      await this.load(false)
+    }
+
+    async open(event, brief) {
+      event.preventDefault()
+
+      try {
+        const book = await getJSON('/api/books/' + brief.id)
+        this.update({
+          book: { ...book, tags: book.tags ?? [] },
+          bookAuthors: (book.authors ?? []).join(', '),
+          bookSeries: book.series
+            ? book.series + (book.seriesNo ? ' · ' + book.seriesNo : '')
+            : '',
+          dialogError: '',
+        })
+
+        const dialog = this.root.querySelector('dialog')
+        if (dialog && !dialog.open) dialog.showModal()
+      } catch (e) {
+        this.update({ error: 'Не удалось открыть книгу: ' + e.message })
+      }
+    }
+
+    close() {
+      this.root.querySelector('dialog')?.close()
+    }
+
+    backdrop(event) {
+      if (event.target === event.currentTarget) event.currentTarget.close()
+    }
+
+    async openFile(folder) {
+      if (!this.book) return
+      try {
+        await postJSON('/api/books/' + this.book.id + '/open', { folder })
+      } catch (e) {
+        this.update({ dialogError: 'Не удалось открыть файл: ' + e.message })
+      }
+    }
+  </script>
+
+</section>

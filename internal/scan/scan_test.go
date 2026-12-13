@@ -220,6 +220,40 @@ func TestScanRecoversMislabeledCP1251(t *testing.T) {
 	}
 }
 
+func TestScanTitleFromFilename(t *testing.T) {
+	st := newStore(t)
+	ctx := context.Background()
+
+	dir := t.TempDir()
+	// A valid FB2 without <book-title> and <publish-info><book-name>.
+	xml := `<?xml version="1.0" encoding="utf-8"?>
+<FictionBook><description><title-info>
+  <genre>sf</genre>
+  <author><first-name>Лев</first-name><last-name>Толстой</last-name></author>
+  <lang>ru</lang>
+</title-info></description><body><section><p>текст</p></section></body></FictionBook>`
+	writeFile(t, dir, "Лев Толстой - Побег.fb2", xml)
+
+	root, err := st.AddRoot(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	runner := New(st, Config{Workers: 1, Batch: 10})
+	p := runScan(t, runner, Request{RootID: root.ID})
+	if p.State != "done" || p.New != 1 {
+		t.Fatalf("progress = %+v", p)
+	}
+
+	var title string
+	if err := st.DB().QueryRow(`SELECT title FROM books`).Scan(&title); err != nil {
+		t.Fatal(err)
+	}
+	if title != "Лев Толстой - Побег" {
+		t.Errorf("title = %q", title)
+	}
+}
+
 func TestScanNoRoots(t *testing.T) {
 	st := newStore(t)
 	runner := New(st, Config{Workers: 1, Batch: 10})

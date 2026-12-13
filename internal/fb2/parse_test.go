@@ -198,6 +198,27 @@ func TestParseUTF16BOM(t *testing.T) {
 	}
 }
 
+func TestNormalizeYear(t *testing.T) {
+	cases := map[string]string{
+		"2004":               "2004",
+		"2004-2005":          "2004",
+		"ок. 1910":           "1910",
+		"2004 г.":            "2004",
+		"год 2004":           "2004",
+		"22011":              "",
+		"":                   "",
+		"99":                 "",
+		"2100":               "2100",
+		"3000":               "",
+		"2020 (переиздание)": "2020",
+	}
+	for in, want := range cases {
+		if got := NormalizeYear(in); got != want {
+			t.Errorf("NormalizeYear(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestCleanAnnotationMalformed(t *testing.T) {
 	htmlOut, text := cleanAnnotation(`<p>незакрытый <emphasis>тег`)
 	if text != "незакрытый тег" {

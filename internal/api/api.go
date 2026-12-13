@@ -11,7 +11,10 @@ import (
 	"mime"
 	"net/http"
 	"os"
+	"os/exec"
 	"path"
+	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -75,6 +78,12 @@ func New(opts Options) *fiber.App {
 	api.Post("/scans/:id/cancel", h.cancelScan)
 	api.Get("/scans/:id/events", h.scanEvents)
 	api.Get("/issues", h.issues)
+	api.Get("/books", h.books)
+	api.Get("/books/:id", h.book)
+	api.Post("/books/:id/open", h.openBook)
+	api.Post("/books/:id/tags", h.addTag)
+	api.Delete("/books/:id/tags/:tagId", h.removeTag)
+	api.Get("/facets", h.facets)
 
 	// Unknown /api routes must not fall through to the SPA shell.
 	api.Use(func(c fiber.Ctx) error {
@@ -335,6 +344,142 @@ func (h *handlers) scanEvents(c fiber.Ctx) error {
 	})(c)
 }
 
+/* ---------- catalog ---------- */
+
+func parseBookFilter(c fiber.Ctx) store.BookFilter {
+	limit, _ := strconv.Atoi(c.Query("limit", "24"))
+	author, _ := strconv.ParseInt(c.Query("author", "0"), 10, 64)
+	series, _ := strconv.ParseInt(c.Query("series", "0"), 10, 64)
+	yearFrom, _ := strconv.Atoi(c.Query("yearFrom", "0"))
+	yearTo, _ := strconv.Atoi(c.Query("yearTo", "0"))
+
+	return store.BookFilter{
+		Query:          c.Query("q"),
+		Genre:          c.Query("genre"),
+		Lang:           c.Query("lang"),
+		Tag:            c.Query("tag"),
+		AuthorID:       author,
+		SeriesID:       series,
+		YearFrom:       yearFrom,
+		YearTo:         yearTo,
+		Sort:           c.Query("sort", "title"),
+		Cursor:         c.Query("cursor"),
+		Limit:          limit,
+		IncludeMissing: c.Query("missing") == "1",
+	}
+}
+
+func (h *handlers) books(c fiber.Ctx) error {
+	page, err := h.store.ListBooks(c.Context(), parseBookFilter(c))
+	if err != nil {
+		return err
+	}
+	return c.JSON(page)
+}
+
+func (h *handlers) facets(c fiber.Ctx) error {
+	facets, err := h.store.Facets(c.Context(), parseBookFilter(c))
+	if err != nil {
+		return err
+	}
+	return c.JSON(facets)
+}
+
+func (h *handlers) book(c fiber.Ctx) error {
+	id, err := strconv.ParseInt(c.Params("id"), 10, 64)
+	if err != nil {
+		return badRequest("invalid id")
+	}
+
+	b, err := h.store.GetBook(c.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "book not found"})
+	}
+	if err != nil {
+		return err
+	}
+	return c.JSON(b)
+}
+
+func (h *handlers) openBook(c fiber.Ctx) error {
+	id, err := strconv.ParseInt(c.Params("id"), 10, 64)
+	if err != nil {
+		return badRequest("invalid id")
+	}
+
+	var req struct {
+		Folder bool `json:"folder"`
+	}
+	if body := c.Body(); len(body) > 0 {
+		if err := json.Unmarshal(body, &req); err != nil {
+			return badRequest("invalid JSON: " + err.Error())
+		}
+	}
+
+	path, err := h.store.BookPath(c.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "book not found"})
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(path); err != nil {
+		return c.Status(http.StatusConflict).JSON(fiber.Map{"error": "file is not available"})
+	}
+
+	if err := openPath(path, req.Folder); err != nil {
+		return err
+	}
+	return c.SendStatus(http.StatusNoContent)
+}
+
+type addTagRequest struct {
+	Name       string   `json:"name"`
+	Source     string   `json:"source"`
+	Confidence *float64 `json:"confidence"`
+}
+
+func (h *handlers) addTag(c fiber.Ctx) error {
+	id, err := strconv.ParseInt(c.Params("id"), 10, 64)
+	if err != nil {
+		return badRequest("invalid id")
+	}
+
+	var req addTagRequest
+	if err := json.Unmarshal(c.Body(), &req); err != nil {
+		return badRequest("invalid JSON: " + err.Error())
+	}
+	if req.Confidence != nil && (*req.Confidence < 0 || *req.Confidence > 1) {
+		return badRequest("confidence must be between 0 and 1")
+	}
+
+	tag, err := h.store.AddTag(c.Context(), id, req.Name, req.Source, req.Confidence)
+	if err != nil {
+		return badRequest(err.Error())
+	}
+	return c.Status(http.StatusCreated).JSON(tag)
+}
+
+func (h *handlers) removeTag(c fiber.Ctx) error {
+	bookID, err := strconv.ParseInt(c.Params("id"), 10, 64)
+	if err != nil {
+		return badRequest("invalid id")
+	}
+	tagID, err := strconv.ParseInt(c.Params("tagId"), 10, 64)
+	if err != nil {
+		return badRequest("invalid tag id")
+	}
+
+	err = h.store.RemoveTag(c.Context(), bookID, tagID)
+	if errors.Is(err, store.ErrNotFound) {
+		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "tag not found"})
+	}
+	if err != nil {
+		return err
+	}
+	return c.SendStatus(http.StatusNoContent)
+}
+
 func progressFromRow(r store.ScanRow) scan.Progress {
 	p := scan.Progress{
 		ScanID:    r.ID,
@@ -473,6 +618,28 @@ func errorHandler(c fiber.Ctx, err error) error {
 
 func badRequest(msg string) error {
 	return fiber.NewError(http.StatusBadRequest, msg)
+}
+
+// openPath launches the default handler for a book file, or reveals it in the
+// file manager. Only reachable from loopback (see localOnly).
+func openPath(file string, folder bool) error {
+	switch runtime.GOOS {
+	case "windows":
+		if folder {
+			return exec.Command("explorer", "/select,"+file).Start()
+		}
+		return exec.Command("cmd", "/c", "start", "", file).Start()
+	case "darwin":
+		if folder {
+			return exec.Command("open", "-R", file).Start()
+		}
+		return exec.Command("open", file).Start()
+	default:
+		if folder {
+			file = filepath.Dir(file)
+		}
+		return exec.Command("xdg-open", file).Start()
+	}
 }
 
 const placeholderPage = `<!doctype html>

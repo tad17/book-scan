@@ -257,6 +257,13 @@ func (s *Store) RemoveRoot(ctx context.Context, id int64) error {
 	return nil
 }
 
+// Analyze refreshes SQLite statistics. The catalog planner needs them: on a
+// fresh 100k database it otherwise picks full table scans.
+func (s *Store) Analyze(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx, `ANALYZE`)
+	return err
+}
+
 // Stats is the dashboard summary.
 type Stats struct {
 	Books      int64 `json:"books"`

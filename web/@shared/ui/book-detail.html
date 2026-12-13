@@ -1,0 +1,178 @@
+<!doctype dhtml lib>
+
+<script>
+  import { getJSON, postJSON, deleteJSON } from 'api'
+  import { bytes } from 'format'
+</script>
+
+<article :is="book-detail">
+
+  <div class="empty" :if="!id">
+    <h3>Книга не выбрана</h3>
+    <p><a href="/library/">Вернуться в библиотеку</a></p>
+  </div>
+
+  <p class="error" :if="error">{ error }</p>
+
+  <template :if="book">
+    <p class="error" :if="book.missing">
+      Файл не найден на диске. Метаданные сохранены, обложка и открытие файла недоступны.
+    </p>
+
+    <div class="book-head">
+      <div class="cover large" --h="{ book.hue }">
+        <h2>{ book.title }</h2>
+        <small>{ book.year }</small>
+      </div>
+
+      <div class="stack">
+        <h1>{ book.title }</h1>
+        <p class="muted" :if="authorsText">{ authorsText }</p>
+
+        <dl class="facts">
+          <template :if="book.series">
+            <dt>Серия</dt>
+            <dd>{ seriesLabel }</dd>
+          </template>
+          <template :if="book.year">
+            <dt>Год</dt>
+            <dd>{ book.year }</dd>
+          </template>
+          <template :if="book.langTitle">
+            <dt>Язык</dt>
+            <dd>{ book.langTitle }</dd>
+          </template>
+          <template :if="book.publisher">
+            <dt>Издательство</dt>
+            <dd>{ book.publisher }</dd>
+          </template>
+          <template :if="book.isbn">
+            <dt>ISBN</dt>
+            <dd>{ book.isbn }</dd>
+          </template>
+          <template :if="genresText">
+            <dt>Жанры</dt>
+            <dd>{ genresText }</dd>
+          </template>
+          <dt>Размер</dt>
+          <dd>{ sizeText }</dd>
+          <dt>Файл</dt>
+          <dd><code>{ book.relPath }</code></dd>
+        </dl>
+
+        <div class="row">
+          <button class="button" type="button" :onclick="openFile(false)">Открыть файл</button>
+          <button class="button ghost" type="button" :onclick="openFile(true)">Показать в папке</button>
+        </div>
+
+        <p class="error" :if="actionError">{ actionError }</p>
+      </div>
+    </div>
+
+    <section class="panel">
+      <header>
+        <h2>Теги</h2>
+        <small class="muted">вручную или из будущего ИИ-разбора</small>
+      </header>
+
+      <ul class="chips" :if="book.tags.length">
+        <li class="chip" :each="t in book.tags" data-source="{ t.source }">
+          { t.name }
+          <button class="plain" type="button" :onclick="removeTag(t)"
+            aria-label="{ 'Удалить тег ' + t.name }">✕</button>
+        </li>
+      </ul>
+      <p :else class="muted">Тегов пока нет.</p>
+
+      <form :onsubmit="addTag">
+        <input name="name" placeholder="Новый тег" aria-label="Новый тег" maxlength="64" autocomplete="off">
+        <button class="button small" type="submit">Добавить</button>
+      </form>
+      <p class="error" :if="tagError">{ tagError }</p>
+    </section>
+
+    <section class="panel" :if="book.annotation">
+      <h2>Аннотация</h2>
+      <div class="annotation">{{ book.annotation }}</div>
+    </section>
+  </template>
+
+  <script>
+    this.id = 0
+    this.book = null
+    this.error = ''
+    this.actionError = ''
+    this.tagError = ''
+    this.authorsText = ''
+    this.seriesLabel = ''
+    this.genresText = ''
+    this.sizeText = ''
+
+    async mounted() {
+      const id = Number(new URLSearchParams(location.search).get('id'))
+      if (!id) return
+
+      this.update({ id })
+      await this.load()
+    }
+
+    async load() {
+      try {
+        const book = await getJSON('/api/books/' + this.id)
+        this.update({
+          book: { ...book, tags: book.tags ?? [] },
+          authorsText: (book.authors ?? []).join(', '),
+          seriesLabel: book.series
+            ? book.series + (book.seriesNo ? ' · ' + book.seriesNo : '')
+            : '',
+          genresText: (book.genreTitles ?? []).join(', '),
+          sizeText: bytes(book.size),
+          error: '',
+        })
+      } catch (e) {
+        this.update({ error: 'Не удалось загрузить книгу: ' + e.message })
+      }
+    }
+
+    async addTag(event) {
+      const name = (new FormData(event.target).get('name') ?? '').toString().trim()
+      if (!name) return
+
+      try {
+        const tag = await postJSON('/api/books/' + this.id + '/tags', { name })
+        const tags = this.book.tags ?? []
+        const next = tags.some(t => t.id === tag.id) ? tags : [...tags, tag]
+
+        this.update({
+          book: { ...this.book, tags: next.sort((a, b) => a.name.localeCompare(b.name, 'ru')) },
+          tagError: '',
+        })
+        event.target.reset()
+      } catch (e) {
+        this.update({ tagError: e.message })
+      }
+    }
+
+    async removeTag(tag) {
+      try {
+        await deleteJSON('/api/books/' + this.id + '/tags/' + tag.id)
+        this.update({
+          book: { ...this.book, tags: (this.book.tags ?? []).filter(t => t.id !== tag.id) },
+          tagError: '',
+        })
+      } catch (e) {
+        this.update({ tagError: e.message })
+      }
+    }
+
+    async openFile(folder) {
+      try {
+        await postJSON('/api/books/' + this.id + '/open', { folder })
+        this.update({ actionError: '' })
+      } catch (e) {
+        this.update({ actionError: 'Не удалось открыть файл: ' + e.message })
+      }
+    }
+  </script>
+
+</article>

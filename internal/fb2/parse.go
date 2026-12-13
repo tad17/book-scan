@@ -37,7 +37,7 @@ type Author struct {
 
 // Display returns "First Middle Last", falling back to the nickname.
 func (a Author) Display() string {
-	name := strings.TrimSpace(strings.Join([]string{a.First, a.Middle, a.Last}, " "))
+	name := strings.Join(strings.Fields(strings.Join([]string{a.First, a.Middle, a.Last}, " ")), " ")
 	if name == "" {
 		return strings.TrimSpace(a.Nick)
 	}
@@ -204,7 +204,7 @@ func convert(raw *descriptionXML) *Description {
 	d := &Description{
 		Title:        strings.TrimSpace(raw.TitleInfo.BookTitle),
 		Lang:         strings.TrimSpace(raw.TitleInfo.Lang),
-		Year:         strings.TrimSpace(raw.PublishInfo.Year),
+		Year:         NormalizeYear(raw.PublishInfo.Year),
 		Publisher:    strings.TrimSpace(raw.PublishInfo.Publisher),
 		ISBN:         strings.TrimSpace(raw.PublishInfo.ISBN),
 		DocumentID:   strings.TrimSpace(raw.DocumentInfo.ID),
@@ -380,6 +380,19 @@ func trimRight(b *bytes.Buffer) {
 		b.WriteString(s)
 	}
 }
+
+// NormalizeYear extracts the first plausible 4-digit year from FB2 metadata
+// ("2004", "2004-2005", "ок. 1910"). Impossible values become empty so the
+// catalog does not sort by year 22011.
+func NormalizeYear(s string) string {
+	m := yearRE.FindStringSubmatch(s)
+	if len(m) < 2 {
+		return ""
+	}
+	return m[1]
+}
+
+var yearRE = regexp.MustCompile(`(?:^|[^0-9])(1[0-9]{3}|20[0-9]{2}|2100)(?:[^0-9]|$)`)
 
 // stripBOM drops a byte order mark without buffering the whole file. UTF-16
 // files are decoded on the fly: they are rare but real, and encoding/xml only

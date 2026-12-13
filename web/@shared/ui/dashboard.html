@@ -47,6 +47,8 @@
       <p><a class="button" href="/scan/">Перейти к сканированию</a></p>
     </div>
 
+    <p :if="!nothing && !needsScan"><a class="button" href="/library/">Открыть каталог</a></p>
+
     <form :onsubmit="add">
       <input name="path" placeholder="E:\books" required autocomplete="off"
         aria-label="Путь к каталогу с книгами">

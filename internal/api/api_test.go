@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -20,6 +21,12 @@ import (
 
 func newTestApp(t *testing.T) *fiber.App {
 	t.Helper()
+	app, _ := newApp(t)
+	return app
+}
+
+func newApp(t *testing.T) (*fiber.App, *store.Store) {
+	t.Helper()
 
 	st, err := store.Open(filepath.Join(t.TempDir(), "library.db"))
 	if err != nil {
@@ -27,11 +34,12 @@ func newTestApp(t *testing.T) *fiber.App {
 	}
 	t.Cleanup(func() { st.Close() })
 
-	return New(Options{
+	app := New(Options{
 		Store:   st,
 		Scans:   scanpkg.New(st, scanpkg.Config{Workers: 1, Batch: 10}),
 		Version: "test",
 	})
+	return app, st
 }
 
 func request(t *testing.T, app *fiber.App, method, target string, body string) *http.Response {
@@ -271,6 +279,123 @@ func TestScanEndpoints(t *testing.T) {
 	stream, _ := io.ReadAll(sseResp.Body)
 	if !strings.Contains(string(stream), "data:") || !strings.Contains(string(stream), `"done"`) {
 		t.Errorf("sse stream = %q", stream)
+	}
+}
+
+func TestCatalogEndpoints(t *testing.T) {
+	app, st := newApp(t)
+	ctx := context.Background()
+
+	root, err := st.AddRoot(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	records := []store.BookRecord{
+		{
+			RootID: root.ID, RelPath: "war.fb2", Size: 10, MTime: 1, ScanID: 1,
+			Title: "Война и мир", Year: "1869", Lang: "ru",
+			Annotation: "<p>Эпопея</p>", AnnotationText: "эпопея о войне",
+			Authors: []string{"Лев Толстой"}, Genres: []string{"prose_classic"},
+		},
+		{
+			RootID: root.ID, RelPath: "idiot.fb2", Size: 10, MTime: 1, ScanID: 1,
+			Title: "Идиот", Year: "1869", Lang: "ru",
+			Authors: []string{"Фёдор Достоевский"}, Genres: []string{"prose_classic"},
+		},
+	}
+	if err := st.WriteBooks(ctx, records); err != nil {
+		t.Fatal(err)
+	}
+
+	resp := request(t, app, http.MethodGet, "/api/books?sort=title", "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("list status = %d", resp.StatusCode)
+	}
+	var page store.BookPage
+	if err := json.NewDecoder(resp.Body).Decode(&page); err != nil {
+		t.Fatal(err)
+	}
+	if page.Total != 2 || len(page.Items) != 2 {
+		t.Fatalf("page = %+v", page)
+	}
+
+	resp = request(t, app, http.MethodGet, "/api/books?q=толстой", "")
+	if err := json.NewDecoder(resp.Body).Decode(&page); err != nil {
+		t.Fatal(err)
+	}
+	if page.Total != 1 || page.Items[0].Title != "Война и мир" {
+		t.Errorf("search page = %+v", page)
+	}
+
+	resp = request(t, app, http.MethodGet, "/api/facets", "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("facets status = %d", resp.StatusCode)
+	}
+	var facets store.Facets
+	if err := json.NewDecoder(resp.Body).Decode(&facets); err != nil {
+		t.Fatal(err)
+	}
+	if facets.Total != 2 || len(facets.Genres) != 1 || facets.Genres[0].Count != 2 {
+		t.Errorf("facets = %+v", facets)
+	}
+
+	bookID := page.Items[0].ID
+	resp = request(t, app, http.MethodGet, "/api/books/"+itoa(bookID), "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("book status = %d", resp.StatusCode)
+	}
+	var book store.Book
+	if err := json.NewDecoder(resp.Body).Decode(&book); err != nil {
+		t.Fatal(err)
+	}
+	if book.Title != "Война и мир" || book.AbsPath == "" || len(book.Tags) != 0 {
+		t.Errorf("book = %+v", book)
+	}
+
+	// Tags.
+	resp = request(t, app, http.MethodPost, "/api/books/"+itoa(bookID)+"/tags", `{"name":"Эпопея"}`)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("add tag status = %d", resp.StatusCode)
+	}
+	var tag store.Tag
+	if err := json.NewDecoder(resp.Body).Decode(&tag); err != nil {
+		t.Fatal(err)
+	}
+	if tag.Name != "Эпопея" || tag.Source != "manual" {
+		t.Errorf("tag = %+v", tag)
+	}
+
+	resp = request(t, app, http.MethodPost, "/api/books/"+itoa(bookID)+"/tags", `{"name":""}`)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("empty tag status = %d, want 400", resp.StatusCode)
+	}
+
+	resp = request(t, app, http.MethodGet, "/api/books/"+itoa(bookID), "")
+	if err := json.NewDecoder(resp.Body).Decode(&book); err != nil {
+		t.Fatal(err)
+	}
+	if len(book.Tags) != 1 {
+		t.Errorf("book tags = %+v", book.Tags)
+	}
+
+	resp = request(t, app, http.MethodDelete, "/api/books/"+itoa(bookID)+"/tags/"+itoa(tag.ID), "")
+	if resp.StatusCode != http.StatusNoContent {
+		t.Errorf("remove tag status = %d", resp.StatusCode)
+	}
+	resp = request(t, app, http.MethodDelete, "/api/books/"+itoa(bookID)+"/tags/"+itoa(tag.ID), "")
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("second remove status = %d, want 404", resp.StatusCode)
+	}
+
+	// The seeded file does not exist on disk: opening must not launch anything.
+	resp = request(t, app, http.MethodPost, "/api/books/"+itoa(bookID)+"/open", `{"folder":true}`)
+	if resp.StatusCode != http.StatusConflict {
+		t.Errorf("open status = %d, want 409", resp.StatusCode)
+	}
+
+	resp = request(t, app, http.MethodGet, "/api/books/999999", "")
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("missing book status = %d, want 404", resp.StatusCode)
 	}
 }
 

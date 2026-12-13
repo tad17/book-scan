@@ -315,6 +315,19 @@ func (r *Runner) run(ctx context.Context, job *Job, roots []store.Root, req Requ
 }
 
 func (r *Runner) pipeline(ctx context.Context, job *Job, roots []store.Root, req Request) string {
+	if _, err := r.store.BackfillTitles(ctx); err != nil {
+		job.warn(err)
+	}
+	if _, err := r.store.BackfillGenreTitles(ctx); err != nil {
+		job.warn(err)
+	}
+	if _, err := r.store.BackfillAuthorNames(ctx); err != nil {
+		job.warn(err)
+	}
+	if _, err := r.store.BackfillYears(ctx); err != nil {
+		job.warn(err)
+	}
+
 	snapshot, err := r.store.Snapshot(ctx)
 	if err != nil {
 		job.warn(err)
@@ -403,6 +416,9 @@ func (r *Runner) pipeline(ctx context.Context, job *Job, roots []store.Root, req
 	if err := r.store.CleanupOrphans(context.Background()); err != nil {
 		job.warn(err)
 		return "failed"
+	}
+	if err := r.store.Analyze(context.Background()); err != nil {
+		job.warn(err)
 	}
 	return "done"
 }
@@ -538,6 +554,10 @@ func (r *Runner) parseOne(fj fileJob, withHash bool, scanID int64) store.BookRec
 	}
 
 	rec.Title = desc.Title
+	if strings.TrimSpace(rec.Title) == "" {
+		// Some FB2 files have no <book-title> and no publish <book-name>.
+		rec.Title = store.TitleFromPath(fj.relPath)
+	}
 	rec.Lang = desc.Lang
 	rec.Year = desc.Year
 	rec.Publisher = desc.Publisher
