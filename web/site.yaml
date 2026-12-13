@@ -1,0 +1,24 @@
+meta:
+  title: Book Scan
+  description: Сканер личной библиотеки FB2 — локально и быстро
+  language: ru
+  favicon: /favicon.svg
+
+site:
+  # Native cross-document view transitions are enabled in CSS, not by the
+  # JS router from the fork (see docs/architecture.md).
+  view_transitions: false
+
+design:
+  layers: [reset, tokens, base, layout, components, utils]
+  max_class_names: 3
+
+import_map:
+  api: /@shared/lib/api.js
+  format: /@shared/lib/format.js
+
+# Development: `nue3` proxies /api/ to the Go backend.
+# Production: the Go binary serves the built site and the API itself.
+server:
+  url: http://127.0.0.1:8787
+  routes: [/api/]

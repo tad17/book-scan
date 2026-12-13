@@ -1,0 +1,121 @@
+<!doctype dhtml lib>
+
+<script>
+  import { getJSON, postJSON, deleteJSON } from 'api'
+  import { num, bytes } from 'format'
+</script>
+
+<section :is="dashboard">
+
+  <div class="stats">
+    <article class="tile">
+      <b>{ books }</b><span>книг</span>
+    </article>
+    <article class="tile">
+      <b>{ authors }</b><span>авторов</span>
+    </article>
+    <article class="tile">
+      <b>{ series }</b><span>серий</span>
+    </article>
+    <article class="tile">
+      <b>{ size }</b><span>на диске</span>
+    </article>
+  </div>
+
+  <section class="panel">
+    <header>
+      <h2>Каталоги</h2>
+      <small class="muted">обложки: { covers } · языков: { languages } · ошибок: { issues }</small>
+    </header>
+
+    <ul class="roots" :if="roots.length">
+      <li :each="r in roots">
+        <code>{ r.path }</code>
+        <button class="plain" :onclick="remove(r)" title="Убрать каталог" aria-label="Убрать каталог">✕</button>
+      </li>
+    </ul>
+
+    <div class="empty" :if="nothing">
+      <h3>Пока пусто</h3>
+      <p>Добавьте каталог с FB2-файлами — сканирование и каталог книг появятся на следующем шаге.</p>
+    </div>
+
+    <div class="empty" :if="needsScan">
+      <h3>Готово к сканированию</h3>
+      <p>Каталоги добавлены. Запуск скана с живым прогрессом — следующий шаг (M1).</p>
+    </div>
+
+    <form :onsubmit="add">
+      <input name="path" placeholder="E:\books" required autocomplete="off"
+        aria-label="Путь к каталогу с книгами">
+      <button type="submit">Добавить каталог</button>
+    </form>
+
+    <p :if="error" class="error">{ error }</p>
+  </section>
+
+  <script>
+    this.books = '—'
+    this.authors = '—'
+    this.series = '—'
+    this.size = '—'
+    this.covers = '—'
+    this.languages = '—'
+    this.issues = '—'
+    this.roots = []
+    this.nothing = false
+    this.needsScan = false
+    this.error = ''
+
+    async mounted() {
+      await this.refresh()
+    }
+
+    async refresh() {
+      try {
+        const [stats, roots] = await Promise.all([
+          getJSON('/api/stats'),
+          getJSON('/api/roots'),
+        ])
+
+        this.update({
+          books: num(stats.books),
+          authors: num(stats.authors),
+          series: num(stats.series),
+          size: bytes(stats.totalBytes),
+          covers: num(stats.withCovers),
+          languages: num(stats.languages),
+          issues: num(stats.issues),
+          roots: roots.items ?? [],
+          nothing: stats.books === 0 && !(roots.items ?? []).length,
+          needsScan: stats.books === 0 && (roots.items ?? []).length > 0,
+          error: '',
+        })
+      } catch (e) {
+        this.update({ error: 'Нет связи с API: ' + e.message })
+      }
+    }
+
+    async add(e) {
+      const path = new FormData(e.target).get('path')
+
+      try {
+        await postJSON('/api/roots', { path })
+        e.target.reset()
+        await this.refresh()
+      } catch (err) {
+        this.update({ error: err.message })
+      }
+    }
+
+    async remove(root) {
+      try {
+        await deleteJSON('/api/roots/' + root.id)
+        await this.refresh()
+      } catch (err) {
+        this.update({ error: err.message })
+      }
+    }
+  </script>
+
+</section>

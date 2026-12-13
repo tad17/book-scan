@@ -1,0 +1,123 @@
+@layer components {
+  input:not([type="checkbox"], [type="radio"]),
+  textarea {
+    padding: 0.55rem 0.8rem;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-md);
+    background: var(--surface);
+    color: var(--ink);
+    font-size: var(--text-sm);
+    transition: border-color 0.12s var(--ease), box-shadow 0.12s var(--ease);
+  }
+
+  input:not([type="checkbox"], [type="radio"]):focus,
+  textarea:focus {
+    outline: none;
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+  }
+
+  ::placeholder {
+    color: var(--muted);
+  }
+
+  button[type="submit"],
+  .button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.4rem;
+    padding: 0.55rem 1.05rem;
+    border: 1px solid transparent;
+    border-radius: var(--radius-pill);
+    background: var(--accent);
+    color: var(--accent-ink);
+    font-size: var(--text-sm);
+    font-weight: 600;
+    box-shadow: var(--shadow-sm);
+    transition: filter 0.12s var(--ease), transform 0.12s var(--ease);
+  }
+
+  button[type="submit"]:hover,
+  .button:hover {
+    filter: brightness(1.06);
+  }
+
+  button[type="submit"]:active,
+  .button:active {
+    transform: translateY(1px);
+  }
+
+  button[type="submit"]:disabled,
+  .button:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+
+  /*
+   * Customizable <select> (Chromium 135+): the native picker becomes a real
+   * popover we can style. Older browsers keep the platform control.
+   */
+  @supports (appearance: base-select) {
+    select,
+    select::picker(select) {
+      appearance: base-select;
+    }
+
+    select {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
+      padding: 0.5rem 0.7rem;
+      border: 1px solid var(--line-strong);
+      border-radius: var(--radius-pill);
+      background: var(--surface);
+      color: var(--ink);
+      font-size: var(--text-sm);
+      box-shadow: var(--shadow-sm);
+      cursor: pointer;
+    }
+
+    select::picker-icon {
+      color: var(--muted);
+      transition: rotate 0.15s var(--ease);
+    }
+
+    select:open::picker-icon {
+      rotate: 180deg;
+    }
+
+    select::picker(select) {
+      margin-top: 0.35rem;
+      padding: 0.25rem;
+      border: 1px solid var(--line);
+      border-radius: var(--radius-md);
+      background: var(--surface);
+      color: var(--ink);
+      box-shadow: var(--shadow-lg);
+    }
+
+    select option {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      padding: 0.45rem 0.6rem;
+      border-radius: var(--radius-sm);
+      font-size: var(--text-sm);
+      cursor: pointer;
+    }
+
+    select option:hover,
+    select option:focus {
+      background: var(--surface-2);
+    }
+
+    select option:checked {
+      font-weight: 600;
+    }
+
+    select option::checkmark {
+      color: var(--accent);
+    }
+  }
+}

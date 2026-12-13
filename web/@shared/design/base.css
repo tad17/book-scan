@@ -1,0 +1,105 @@
+@layer base {
+  html {
+    background: var(--bg);
+  }
+
+  body {
+    display: grid;
+    grid-template-rows: auto 1fr auto;
+    min-height: 100dvh;
+    background:
+      radial-gradient(70rem 30rem at 15% -10%, var(--bg-tint), transparent 70%),
+      var(--bg);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    font-size: var(--text-md);
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  h1 {
+    font-family: var(--font-serif);
+    font-size: var(--text-2xl);
+    font-weight: 600;
+    line-height: 1.1;
+  }
+
+  h2 {
+    font-size: var(--text-xl);
+    line-height: 1.2;
+  }
+
+  h3 {
+    font-size: var(--text-lg);
+  }
+
+  p {
+    color: var(--ink-2);
+  }
+
+  small {
+    font-size: var(--text-xs);
+  }
+
+  code {
+    padding: 0.1em 0.35em;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    background: var(--surface-2);
+    font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+    font-size: 0.92em;
+    overflow-wrap: anywhere;
+  }
+
+  ::selection {
+    background: var(--accent-soft);
+    color: var(--ink);
+  }
+
+  /* Cross-document view transitions (MPA). No JS router involved. */
+  @view-transition {
+    navigation: auto;
+  }
+
+  body > header {
+    view-transition-name: site-header;
+  }
+
+  main {
+    view-transition-name: page;
+  }
+
+  ::view-transition-old(page) {
+    animation: page-out 0.16s var(--ease) both;
+  }
+
+  ::view-transition-new(page) {
+    animation: page-in 0.24s var(--ease) both;
+  }
+
+  @keyframes page-out {
+    to {
+      opacity: 0;
+      transform: translateY(-4px);
+    }
+  }
+
+  @keyframes page-in {
+    from {
+      opacity: 0;
+      transform: translateY(6px);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    @view-transition {
+      navigation: none;
+    }
+
+    ::view-transition-old(*),
+    ::view-transition-new(*),
+    ::view-transition-group(*) {
+      animation: none !important;
+    }
+  }
+}

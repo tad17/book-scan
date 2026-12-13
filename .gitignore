@@ -1,0 +1,22 @@
+# Go
+/bin/
+*.exe
+*.test
+*.out
+
+# local data
+*.db
+*.db-wal
+*.db-shm
+.cache/
+
+# Nue
+web/.dist/
+web/node_modules/
+web/.nue/
+internal/webui/dist/*
+!internal/webui/dist/.gitkeep
+
+# editors / OS
+.DS_Store
+Thumbs.db

@@ -1,0 +1,257 @@
+// Package api exposes the HTTP surface: JSON endpoints under /api and the
+// embedded single-page site everywhere else.
+package api
+
+import (
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"log/slog"
+	"mime"
+	"net/http"
+	"os"
+	"path"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/gofiber/fiber/v3"
+	"github.com/gofiber/fiber/v3/middleware/recover"
+
+	"github.com/tad17/book-scan/internal/store"
+)
+
+// Options wires the server together.
+type Options struct {
+	Store   *store.Store
+	UI      fs.FS // nil when the UI has not been built yet
+	Dev     bool
+	Version string
+}
+
+type handlers struct {
+	store   *store.Store
+	ui      fs.FS
+	dev     bool
+	version string
+	started time.Time
+}
+
+// New builds the Fiber application.
+func New(opts Options) *fiber.App {
+	h := &handlers{
+		store:   opts.Store,
+		ui:      opts.UI,
+		dev:     opts.Dev,
+		version: opts.Version,
+		started: time.Now(),
+	}
+
+	app := fiber.New(fiber.Config{
+		AppName:      "book-scan",
+		BodyLimit:    1 << 20,
+		ErrorHandler: errorHandler,
+	})
+
+	app.Use(recover.New())
+	app.Use(localOnly())
+	app.Use(requestLog(opts.Dev))
+
+	api := app.Group("/api")
+	api.Get("/health", h.health)
+	api.Get("/stats", h.stats)
+	api.Get("/roots", h.roots)
+	api.Post("/roots", h.addRoot)
+	api.Delete("/roots/:id", h.removeRoot)
+
+	// Unknown /api routes must not fall through to the SPA shell.
+	api.Use(func(c fiber.Ctx) error {
+		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "unknown endpoint"})
+	})
+
+	app.Use(h.serveUI)
+	return app
+}
+
+func (h *handlers) health(c fiber.Ctx) error {
+	return c.JSON(fiber.Map{
+		"status":  "ok",
+		"version": h.version,
+		"uptime":  int64(time.Since(h.started).Seconds()),
+	})
+}
+
+func (h *handlers) stats(c fiber.Ctx) error {
+	st, err := h.store.Stats(c.Context())
+	if err != nil {
+		return err
+	}
+	return c.JSON(st)
+}
+
+func (h *handlers) roots(c fiber.Ctx) error {
+	roots, err := h.store.Roots(c.Context())
+	if err != nil {
+		return err
+	}
+	return c.JSON(fiber.Map{"items": roots})
+}
+
+type addRootRequest struct {
+	Path string `json:"path"`
+}
+
+func (h *handlers) addRoot(c fiber.Ctx) error {
+	var req addRootRequest
+	if err := json.Unmarshal(c.Body(), &req); err != nil {
+		return badRequest("invalid JSON: " + err.Error())
+	}
+	req.Path = strings.TrimSpace(req.Path)
+	if req.Path == "" {
+		return badRequest("path is required")
+	}
+
+	st, err := os.Stat(req.Path)
+	if err != nil {
+		return badRequest("path is not accessible: " + err.Error())
+	}
+	if !st.IsDir() {
+		return badRequest("path is not a directory")
+	}
+
+	root, err := h.store.AddRoot(c.Context(), req.Path)
+	if err != nil {
+		return err
+	}
+	return c.Status(http.StatusCreated).JSON(root)
+}
+
+func (h *handlers) removeRoot(c fiber.Ctx) error {
+	id, err := strconv.ParseInt(c.Params("id"), 10, 64)
+	if err != nil {
+		return badRequest("invalid id")
+	}
+	if err := h.store.RemoveRoot(c.Context(), id); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "root not found"})
+		}
+		return err
+	}
+	return c.SendStatus(http.StatusNoContent)
+}
+
+// serveUI serves the production build. It mimics a static file server with
+// directory indexes and a 404 page, but reads from the embedded FS.
+func (h *handlers) serveUI(c fiber.Ctx) error {
+	if h.ui == nil {
+		c.Set("Content-Type", "text/html; charset=utf-8")
+		return c.Status(http.StatusServiceUnavailable).SendString(placeholderPage)
+	}
+
+	name := strings.TrimPrefix(path.Clean(c.Path()), "/")
+	switch {
+	case name == "" || name == ".":
+		name = "index.html"
+	case strings.HasSuffix(c.Path(), "/"):
+		name = path.Join(name, "index.html")
+	}
+
+	if data, err := fs.ReadFile(h.ui, name); err == nil {
+		return sendAsset(c, name, data)
+	}
+
+	// /library -> /library/index.html
+	if ext := path.Ext(name); ext == "" {
+		if data, err := fs.ReadFile(h.ui, path.Join(name, "index.html")); err == nil {
+			return sendAsset(c, path.Join(name, "index.html"), data)
+		}
+	}
+
+	if data, err := fs.ReadFile(h.ui, "404.html"); err == nil {
+		c.Set("Content-Type", "text/html; charset=utf-8")
+		return c.Status(http.StatusNotFound).Send(data)
+	}
+	return c.Status(http.StatusNotFound).SendString("404 Not Found")
+}
+
+func sendAsset(c fiber.Ctx, name string, data []byte) error {
+	ctype := mime.TypeByExtension(path.Ext(name))
+	if ctype == "" {
+		switch path.Ext(name) {
+		case ".js":
+			ctype = "text/javascript; charset=utf-8"
+		case ".css":
+			ctype = "text/css; charset=utf-8"
+		case ".html":
+			ctype = "text/html; charset=utf-8"
+		default:
+			ctype = "application/octet-stream"
+		}
+	}
+	c.Set("Content-Type", ctype)
+	if path.Ext(name) != ".html" {
+		c.Set("Cache-Control", "public, max-age=300")
+	} else {
+		c.Set("Cache-Control", "no-cache")
+	}
+	return c.Send(data)
+}
+
+// localOnly rejects requests whose Host is not a loopback name. This blocks
+// DNS-rebinding attacks against a local tool that can open files.
+func localOnly() fiber.Handler {
+	return func(c fiber.Ctx) error {
+		host := strings.TrimSuffix(strings.ToLower(c.Hostname()), ".")
+		switch host {
+		case "127.0.0.1", "localhost", "::1", "[::1]":
+			return c.Next()
+		}
+		return c.Status(http.StatusForbidden).JSON(fiber.Map{"error": "local access only"})
+	}
+}
+
+func requestLog(dev bool) fiber.Handler {
+	return func(c fiber.Ctx) error {
+		start := time.Now()
+		err := c.Next()
+		if dev {
+			slog.Debug("http",
+				"method", c.Method(),
+				"path", c.Path(),
+				"status", c.Response().StatusCode(),
+				"duration", time.Since(start).Round(100*time.Microsecond),
+			)
+		}
+		return err
+	}
+}
+
+func errorHandler(c fiber.Ctx, err error) error {
+	code := fiber.StatusInternalServerError
+	msg := http.StatusText(code)
+
+	var fe *fiber.Error
+	if errors.As(err, &fe) {
+		code = fe.Code
+		if fe.Message != "" && code < 500 {
+			msg = fe.Message
+		} else {
+			msg = http.StatusText(code)
+		}
+	}
+	if code >= 500 {
+		slog.Error("request failed", "path", c.Path(), "error", err)
+	}
+	return c.Status(code).JSON(fiber.Map{"error": msg})
+}
+
+func badRequest(msg string) error {
+	return fiber.NewError(http.StatusBadRequest, msg)
+}
+
+const placeholderPage = `<!doctype html>
+<html lang="ru"><meta charset="utf-8"><title>book-scan</title>
+<body style="font:16px/1.5 system-ui;padding:2rem">
+<h1>UI не собран</h1>
+<p>Запустите <code>scripts/build.ps1</code> или <code>nue3 build</code> в каталоге <code>web/</code>.</p>
+</body></html>`
