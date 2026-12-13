@@ -3,7 +3,9 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"image"
 	"image/color"
@@ -21,6 +23,7 @@ import (
 	"github.com/gofiber/fiber/v3"
 
 	coverpkg "github.com/tad17/book-scan/internal/cover"
+	quarantinepkg "github.com/tad17/book-scan/internal/quarantine"
 	scanpkg "github.com/tad17/book-scan/internal/scan"
 	"github.com/tad17/book-scan/internal/store"
 )
@@ -41,10 +44,11 @@ func newApp(t *testing.T) (*fiber.App, *store.Store) {
 	t.Cleanup(func() { st.Close() })
 
 	app := New(Options{
-		Store:   st,
-		Scans:   scanpkg.New(st, scanpkg.Config{Workers: 1, Batch: 10}),
-		Covers:  coverpkg.New(st, t.TempDir(), 1),
-		Version: "test",
+		Store:      st,
+		Scans:      scanpkg.New(st, scanpkg.Config{Workers: 1, Batch: 10}),
+		Covers:     coverpkg.New(st, t.TempDir(), 1),
+		Quarantine: quarantinepkg.New(st, ""),
+		Version:    "test",
 	})
 	return app, st
 }
@@ -483,6 +487,77 @@ func TestCoverEndpoint(t *testing.T) {
 	resp = request(t, app, http.MethodGet, "/api/books/999999/cover", "")
 	if resp.StatusCode != http.StatusNotFound {
 		t.Errorf("unknown book status = %d, want 404", resp.StatusCode)
+	}
+}
+
+func TestQuarantineEndpoints(t *testing.T) {
+	app, st := newApp(t)
+	ctx := context.Background()
+	dir := t.TempDir()
+
+	content := []byte(`<FictionBook><description><title-info><book-title>Дубль</book-title></title-info></description></FictionBook>`)
+	for _, name := range []string{"a.fb2", "b.fb2"} {
+		if err := os.WriteFile(filepath.Join(dir, name), content, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sum := sha256.Sum256(content)
+	hash := hex.EncodeToString(sum[:])
+
+	root, err := st.AddRoot(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.WriteBooks(ctx, []store.BookRecord{
+		{RootID: root.ID, RelPath: "a.fb2", Size: int64(len(content)), MTime: 1, ScanID: 1, Title: "Копия А", Hash: hash},
+		{RootID: root.ID, RelPath: "b.fb2", Size: int64(len(content)), MTime: 2, ScanID: 1, Title: "Копия Б", Hash: hash},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	resp := request(t, app, http.MethodPost, "/api/duplicates/quarantine", `{"hash":"`+hash+`"}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("quarantine status = %d", resp.StatusCode)
+	}
+	var res struct {
+		Moved int `json:"moved"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Moved != 1 {
+		t.Errorf("moved = %d, want 1", res.Moved)
+	}
+
+	resp = request(t, app, http.MethodGet, "/api/quarantine", "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("list status = %d", resp.StatusCode)
+	}
+	var list struct {
+		Items []store.QuarantineBatch `json:"items"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Items) != 1 || len(list.Items[0].Entries) != 1 {
+		t.Fatalf("batches = %+v", list.Items)
+	}
+	entryID := list.Items[0].Entries[0].ID
+
+	// Only one copy is left in the library: the group action must refuse.
+	resp = request(t, app, http.MethodPost, "/api/duplicates/quarantine", `{"hash":"`+hash+`"}`)
+	if resp.StatusCode != http.StatusConflict {
+		t.Errorf("last copy status = %d, want 409", resp.StatusCode)
+	}
+
+	resp = request(t, app, http.MethodPost, "/api/quarantine/"+itoa(entryID)+"/restore", `{}`)
+	if resp.StatusCode != http.StatusNoContent {
+		t.Errorf("restore status = %d", resp.StatusCode)
+	}
+
+	resp = request(t, app, http.MethodPost, "/api/quarantine/"+itoa(entryID)+"/restore", `{}`)
+	if resp.StatusCode != http.StatusConflict {
+		t.Errorf("second restore status = %d, want 409", resp.StatusCode)
 	}
 }
 

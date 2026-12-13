@@ -20,6 +20,7 @@ import (
 	"github.com/tad17/book-scan/internal/api"
 	"github.com/tad17/book-scan/internal/config"
 	coverpkg "github.com/tad17/book-scan/internal/cover"
+	quarantinepkg "github.com/tad17/book-scan/internal/quarantine"
 	scanpkg "github.com/tad17/book-scan/internal/scan"
 	"github.com/tad17/book-scan/internal/store"
 	"github.com/tad17/book-scan/internal/version"
@@ -177,12 +178,13 @@ func serve(args []string) error {
 	}
 
 	app := api.New(api.Options{
-		Store:   st,
-		Scans:   scanpkg.New(st, scanpkg.Config{Workers: cfg.Scan.Workers, Batch: cfg.Scan.Batch, Hash: cfg.Scan.Hash}),
-		Covers:  coverpkg.New(st, cfg.Cache, 4),
-		UI:      ui,
-		Dev:     cfg.Dev,
-		Version: version.Version,
+		Store:      st,
+		Scans:      scanpkg.New(st, scanpkg.Config{Workers: cfg.Scan.Workers, Batch: cfg.Scan.Batch, Hash: cfg.Scan.Hash}),
+		Covers:     coverpkg.New(st, cfg.Cache, 4),
+		Quarantine: quarantinepkg.New(st, cfg.Quarantine),
+		UI:         ui,
+		Dev:        cfg.Dev,
+		Version:    version.Version,
 	})
 
 	url := "http://" + cfg.Listen

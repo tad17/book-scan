@@ -1,0 +1,145 @@
+<!doctype dhtml lib>
+
+<script>
+  import { getJSON, postJSON } from 'api'
+  import { num, bytes, plural } from 'format'
+</script>
+
+<section :is="quarantine-app">
+
+  <div class="catalog-head">
+    <p class="muted">{ summary }</p>
+    <a href="/duplicates/">← Дубли</a>
+  </div>
+
+  <p class="muted" :if="notice">{ notice }</p>
+  <p class="error" :if="error">{ error }</p>
+
+  <div class="empty" :if="!batches.length && !loading">
+    <h3>Карантин пуст</h3>
+    <p>На странице <a href="/duplicates/">«Дубли»</a> можно оставить одну копию, а остальные перенести сюда.</p>
+  </div>
+
+  <article class="panel" :each="b in batches">
+    <header>
+      <h2>{ b.dateText }</h2>
+      <small class="muted">{ b.countText } · { b.sizeText } · осталось { b.storedText }</small>
+    </header>
+
+    <p :if="b.stored">
+      <button class="button small ghost" type="button" :onclick="restoreBatch(b)" :disabled="busy">
+        Восстановить партию
+      </button>
+    </p>
+
+    <ul class="q-list">
+      <li :each="e in b.entries">
+        <div class="dup-meta">
+          <a :if="e.bookId" href="{ '/book/?id=' + e.bookId }">{ e.title || e.fileName }</a>
+          <span :else>{ e.fileName }</span>
+          <small class="muted">{ e.originalPath } · { e.sizeText }</small>
+        </div>
+        <button class="button small ghost" type="button" :if="e.stored" :onclick="restoreEntry(e)" :disabled="busy">
+          Вернуть
+        </button>
+        <small class="muted" :else>возвращён</small>
+      </li>
+    </ul>
+  </article>
+
+  <p :if="next">
+    <button class="button ghost" type="button" :onclick="more" :disabled="loading || busy">
+      { loading ? 'Загружаю…' : 'Показать ещё' }
+    </button>
+  </p>
+
+  <script>
+    const mapEntry = e => ({
+      ...e,
+      sizeText: bytes(e.size),
+      fileName: (e.originalPath ?? '').split(/[\\/]/).pop(),
+      stored: e.state === 'stored',
+    })
+
+    const mapBatch = b => ({
+      ...b,
+      dateText: new Date((b.createdAt ?? 0) * 1000).toLocaleString('ru-RU'),
+      countText: `${num(b.count ?? 0)} ${plural(b.count ?? 0, 'файл', 'файла', 'файлов')}`,
+      sizeText: bytes(b.size ?? 0),
+      storedText: `${num(b.stored ?? 0)} ${plural(b.stored ?? 0, 'файл', 'файла', 'файлов')}`,
+      entries: (b.entries ?? []).map(mapEntry),
+    })
+
+    this.batches = []
+    this.summary = ''
+    this.notice = ''
+    this.error = ''
+    this.loading = false
+    this.busy = false
+    this.next = 0
+    this.total = 20
+
+    async mounted() {
+      await this.load(true)
+    }
+
+    async load(reset) {
+      if (reset) this.update({ loading: true, error: '', batches: [], summary: '' })
+
+      try {
+        const limit = reset ? 20 : this.total + 20
+        const page = await getJSON('/api/quarantine?limit=' + limit)
+        const items = (page.items ?? []).map(mapBatch)
+        const storedCount = items.reduce((a, b) => a + (b.stored ?? 0), 0)
+        const storedSize = items.reduce((a, b) => a + (b.storedSize ?? 0), 0)
+
+        this.update({
+          batches: items,
+          total: limit,
+          summary: items.length
+            ? `${num(items.length)} ${plural(items.length, 'партия', 'партии', 'партий')} · в карантине ${num(storedCount)} ${plural(storedCount, 'файл', 'файла', 'файлов')} (${bytes(storedSize)})`
+            : 'Пока пусто',
+          next: items.length >= limit ? 1 : 0,
+          loading: false,
+        })
+      } catch (e) {
+        this.update({ loading: false, error: 'Не удалось загрузить карантин: ' + e.message })
+      }
+    }
+
+    async more() {
+      if (this.loading || this.busy) return
+      await this.load(false)
+    }
+
+    async restoreEntry(entry) {
+      if (this.busy) return
+      this.update({ busy: true, error: '', notice: '' })
+      try {
+        await postJSON('/api/quarantine/' + entry.id + '/restore', {})
+        this.update({ notice: 'Файл возвращён: ' + entry.originalPath })
+        await this.load(true)
+      } catch (e) {
+        this.update({ error: 'Не удалось вернуть файл: ' + e.message })
+      } finally {
+        this.update({ busy: false })
+      }
+    }
+
+    async restoreBatch(batch) {
+      if (this.busy) return
+      this.update({ busy: true, error: '', notice: '' })
+      try {
+        const res = await postJSON('/api/quarantine/batch/' + encodeURIComponent(batch.batchId) + '/restore', {})
+        const errors = res.errors?.length ? ` Ошибок: ${res.errors.length}.` : ''
+        this.update({ notice: `Возвращено файлов: ${res.moved} (${bytes(res.size)}).${errors}` })
+        await this.load(true)
+      } catch (e) {
+        this.update({ error: 'Не удалось восстановить партию: ' + e.message })
+      } finally {
+        this.update({ busy: false })
+      }
+    }
+  </script>
+
+</section>

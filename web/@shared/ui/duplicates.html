@@ -22,8 +22,13 @@
 
   <div class="catalog-head">
     <p class="muted">{ groupsText }</p>
-    <small class="muted" :if="wasted">{ wastedLabel }</small>
+    <div class="row">
+      <small class="muted" :if="wasted">{ wastedLabel }</small>
+      <a href="/quarantine/">Карантин</a>
+    </div>
   </div>
+
+  <p class="muted" :if="notice">{ notice }</p>
 
   <div class="empty" :if="!groups.length && !loading">
     <h3>{ mode === 'hash' ? 'Точных копий не найдено' : 'Похожих книг не найдено' }</h3>
@@ -53,6 +58,12 @@
         <button class="button small ghost" type="button" :onclick="openFolder(b)">Папка</button>
       </li>
     </ul>
+
+    <p :if="mode === 'hash'">
+      <button class="button small" type="button" :onclick="askQuarantine(g)" :disabled="moving">
+        Оставить одну, остальные в карантин
+      </button>
+    </p>
   </article>
 
   <p :if="next">
@@ -62,6 +73,27 @@
   </p>
 
   <p class="error" :if="error">{ error }</p>
+
+  <dialog :if="confirmGroup" :onclick="backdrop">    <header>
+      <h2>В карантин</h2>
+      <button class="plain" type="button" :onclick="closeConfirm" aria-label="Закрыть">✕</button>
+    </header>
+    <div class="dialog-body single">
+      <p>
+        Будет перенесено <b>{ confirmCountText }</b>
+        ({ confirmGroup.wastedText }). Файлы не удаляются: их можно вернуть
+        со страницы «Карантин».
+      </p>
+      <p class="muted">В библиотеке останется одна копия — с обложкой и самым коротким путём.</p>
+      <div class="row">
+        <button class="button" type="button" :onclick="confirmQuarantine" :disabled="moving">
+          { moving ? 'Переношу…' : 'Перенести' }
+        </button>
+        <button class="button ghost" type="button" :onclick="closeConfirm" :disabled="moving">Отмена</button>
+      </div>
+      <p class="error" :if="confirmError">{ confirmError }</p>
+    </div>
+  </dialog>
 
   <script>
     const mapBook = b => ({
@@ -93,6 +125,11 @@
     this.loading = false
     this.error = ''
     this.poller = null
+    this.confirmGroup = null
+    this.confirmError = ''
+    this.confirmCountText = ''
+    this.moving = false
+    this.notice = ''
 
     async mounted() {
       const params = new URLSearchParams(location.search)
@@ -197,6 +234,51 @@
         await postJSON('/api/books/' + brief.id + '/open', { folder: true })
       } catch (e) {
         this.update({ error: 'Не удалось открыть папку: ' + e.message })
+      }
+    }
+
+    askQuarantine(group) {
+      const count = Math.max(0, (group.count ?? 1) - 1)
+      this.update({
+        confirmGroup: group,
+        confirmCountText: `${num(count)} ${plural(count, 'файл', 'файла', 'файлов')}`,
+        confirmError: '',
+        moving: false,
+      })
+      const dialog = this.root.querySelector('dialog')
+      if (dialog && !dialog.open) dialog.showModal()
+      // The dialog is created by the update above; if the DOM diff is
+      // asynchronous, open it once the node exists.
+      setTimeout(() => {
+        const d = this.root.querySelector('dialog')
+        if (d && !d.open) d.showModal()
+      }, 0)
+    }
+
+    closeConfirm() {
+      const dialog = this.root.querySelector('dialog')
+      if (dialog?.open) dialog.close()
+      this.update({ confirmGroup: null, confirmError: '' })
+    }
+
+    backdrop(event) {
+      if (event.target === event.currentTarget && !this.moving) this.closeConfirm()
+    }
+
+    async confirmQuarantine() {
+      if (!this.confirmGroup || this.moving) return
+      this.update({ moving: true, confirmError: '' })
+
+      try {
+        const res = await postJSON('/api/duplicates/quarantine', { hash: this.confirmGroup.key })
+        this.closeConfirm()
+        this.update({
+          moving: false,
+          notice: `Перенесено файлов: ${res.moved} (${bytes(res.size)}). Вернуть можно на странице «Карантин».`,
+        })
+        await this.load(true)
+      } catch (e) {
+        this.update({ moving: false, confirmError: e.message })
       }
     }
   </script>

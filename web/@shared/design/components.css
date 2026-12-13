@@ -369,6 +369,33 @@
     overflow-wrap: anywhere;
   }
 
+  /* ---- quarantine ---- */
+  .q-list {
+    display: grid;
+  }
+
+  .q-list li {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: var(--space-3);
+    align-items: center;
+    padding-block: 0.45rem;
+    border-bottom: 1px dashed var(--line);
+  }
+
+  .q-list li:last-child {
+    border-bottom: 0;
+  }
+
+  .q-list a {
+    font-size: var(--text-sm);
+    font-weight: 600;
+  }
+
+  .dialog-body.single {
+    grid-template-columns: 1fr;
+  }
+
   /* ---- dialog ---- */
   dialog {
     width: min(52rem, calc(100vw - 2rem));

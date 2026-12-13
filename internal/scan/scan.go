@@ -529,7 +529,7 @@ func (r *Runner) walkRoot(ctx context.Context, job *Job, root store.Root, snapsh
 func shouldSkipDir(name string) bool {
 	base := strings.ToLower(name)
 	switch base {
-	case ".git", "@recycle", "$recycle.bin", "system volume information", ".trash", ".trashes":
+	case ".git", "@recycle", "$recycle.bin", "system volume information", ".trash", ".trashes", ".quarantine":
 		return true
 	}
 	return false

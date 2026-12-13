@@ -14,12 +14,13 @@ import (
 
 // Config is the whole application configuration.
 type Config struct {
-	Listen string   `yaml:"listen"` // HTTP listen address
-	DB     string   `yaml:"db"`     // SQLite file
-	Cache  string   `yaml:"cache"`  // extracted covers
-	Dev    bool     `yaml:"dev"`    // verbose logs, CORS for the Nue dev server
-	Roots  []string `yaml:"roots"`  // library directories to import on first run
-	Scan   Scan     `yaml:"scan"`
+	Listen     string   `yaml:"listen"`     // HTTP listen address
+	DB         string   `yaml:"db"`         // SQLite file
+	Cache      string   `yaml:"cache"`      // extracted covers
+	Quarantine string   `yaml:"quarantine"` // duplicate quarantine; empty = <root>/.quarantine
+	Dev        bool     `yaml:"dev"`        // verbose logs, CORS for the Nue dev server
+	Roots      []string `yaml:"roots"`      // library directories to import on first run
+	Scan       Scan     `yaml:"scan"`
 }
 
 // Scan tunes the scanner.
@@ -96,6 +97,11 @@ func (c *Config) Normalize() {
 	for i, root := range c.Roots {
 		c.Roots[i] = filepath.Clean(strings.TrimSpace(root))
 	}
+	if strings.TrimSpace(c.Quarantine) != "" {
+		c.Quarantine = filepath.Clean(strings.TrimSpace(c.Quarantine))
+	} else {
+		c.Quarantine = ""
+	}
 }
 
 // Find reports which config file would be used, for `doctor`.
@@ -148,6 +154,9 @@ db: ""      # default: %LOCALAPPDATA%\book-scan\library.db
 
 # extracted covers and thumbnails
 cache: ""   # default: %LOCALAPPDATA%\book-scan\covers
+
+# where duplicate files are moved; empty = <first root>/.quarantine
+quarantine: ""
 
 # library roots imported on first start (can also be added in the UI)
 roots: []

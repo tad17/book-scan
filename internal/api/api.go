@@ -24,40 +24,44 @@ import (
 	"github.com/gofiber/fiber/v3/middleware/sse"
 
 	"github.com/tad17/book-scan/internal/cover"
+	"github.com/tad17/book-scan/internal/quarantine"
 	"github.com/tad17/book-scan/internal/scan"
 	"github.com/tad17/book-scan/internal/store"
 )
 
 // Options wires the server together.
 type Options struct {
-	Store   *store.Store
-	Scans   *scan.Runner
-	Covers  *cover.Service
-	UI      fs.FS // nil when the UI has not been built yet
-	Dev     bool
-	Version string
+	Store      *store.Store
+	Scans      *scan.Runner
+	Covers     *cover.Service
+	Quarantine *quarantine.Service
+	UI         fs.FS // nil when the UI has not been built yet
+	Dev        bool
+	Version    string
 }
 
 type handlers struct {
-	store   *store.Store
-	scans   *scan.Runner
-	covers  *cover.Service
-	ui      fs.FS
-	dev     bool
-	version string
-	started time.Time
+	store      *store.Store
+	scans      *scan.Runner
+	covers     *cover.Service
+	quarantine *quarantine.Service
+	ui         fs.FS
+	dev        bool
+	version    string
+	started    time.Time
 }
 
 // New builds the Fiber application.
 func New(opts Options) *fiber.App {
 	h := &handlers{
-		store:   opts.Store,
-		scans:   opts.Scans,
-		covers:  opts.Covers,
-		ui:      opts.UI,
-		dev:     opts.Dev,
-		version: opts.Version,
-		started: time.Now(),
+		store:      opts.Store,
+		scans:      opts.Scans,
+		covers:     opts.Covers,
+		quarantine: opts.Quarantine,
+		ui:         opts.UI,
+		dev:        opts.Dev,
+		version:    opts.Version,
+		started:    time.Now(),
 	}
 
 	app := fiber.New(fiber.Config{
@@ -85,11 +89,16 @@ func New(opts Options) *fiber.App {
 	api.Get("/books", h.books)
 	api.Get("/books/:id", h.book)
 	api.Get("/books/:id/cover", h.cover)
+	api.Post("/books/:id/quarantine", h.quarantineBook)
 	api.Post("/books/:id/open", h.openBook)
 	api.Post("/books/:id/tags", h.addTag)
 	api.Delete("/books/:id/tags/:tagId", h.removeTag)
 	api.Get("/facets", h.facets)
 	api.Get("/duplicates", h.duplicates)
+	api.Post("/duplicates/quarantine", h.quarantineGroup)
+	api.Get("/quarantine", h.quarantineList)
+	api.Post("/quarantine/:id/restore", h.restoreQuarantine)
+	api.Post("/quarantine/batch/:batch/restore", h.restoreBatch)
 	api.Get("/hashes", h.hashes)
 
 	// Unknown /api routes must not fall through to the SPA shell.
@@ -409,6 +418,95 @@ func (h *handlers) hashes(c fiber.Ctx) error {
 		return err
 	}
 	return c.JSON(fiber.Map{"hashed": hashed, "total": total})
+}
+
+func (h *handlers) quarantineGroup(c fiber.Ctx) error {
+	if h.quarantine == nil {
+		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "quarantine is not configured"})
+	}
+	var req struct {
+		Hash   string `json:"hash"`
+		KeepID int64  `json:"keepId"`
+	}
+	if err := json.Unmarshal(c.Body(), &req); err != nil {
+		return badRequest("invalid JSON: " + err.Error())
+	}
+	if req.Hash == "" {
+		return badRequest("hash is required")
+	}
+
+	res, err := h.quarantine.Group(c.Context(), req.Hash, req.KeepID)
+	if err != nil {
+		return quarantineError(c, err)
+	}
+	return c.JSON(res)
+}
+
+func (h *handlers) quarantineBook(c fiber.Ctx) error {
+	if h.quarantine == nil {
+		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "quarantine is not configured"})
+	}
+	id, err := strconv.ParseInt(c.Params("id"), 10, 64)
+	if err != nil {
+		return badRequest("invalid id")
+	}
+	rec, err := h.quarantine.Book(c.Context(), id)
+	if err != nil {
+		return quarantineError(c, err)
+	}
+	return c.JSON(rec)
+}
+
+func (h *handlers) quarantineList(c fiber.Ctx) error {
+	limit, _ := strconv.Atoi(c.Query("limit", "20"))
+	batches, err := h.store.QuarantineList(c.Context(), limit)
+	if err != nil {
+		return err
+	}
+	return c.JSON(fiber.Map{"items": batches})
+}
+
+func (h *handlers) restoreQuarantine(c fiber.Ctx) error {
+	if h.quarantine == nil {
+		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "quarantine is not configured"})
+	}
+	id, err := strconv.ParseInt(c.Params("id"), 10, 64)
+	if err != nil {
+		return badRequest("invalid id")
+	}
+	if err := h.quarantine.Restore(c.Context(), id); err != nil {
+		return quarantineError(c, err)
+	}
+	return c.SendStatus(http.StatusNoContent)
+}
+
+func (h *handlers) restoreBatch(c fiber.Ctx) error {
+	if h.quarantine == nil {
+		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "quarantine is not configured"})
+	}
+	batch := c.Params("batch")
+	if batch == "" {
+		return badRequest("batch is required")
+	}
+	res, err := h.quarantine.RestoreBatch(c.Context(), batch)
+	if err != nil {
+		return quarantineError(c, err)
+	}
+	return c.JSON(res)
+}
+
+func quarantineError(c fiber.Ctx, err error) error {
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "not found"})
+	case errors.Is(err, quarantine.ErrLastCopy),
+		errors.Is(err, store.ErrAlreadyRestored),
+		errors.Is(err, quarantine.ErrHashChanged),
+		errors.Is(err, quarantine.ErrOccupied):
+		return c.Status(http.StatusConflict).JSON(fiber.Map{"error": err.Error()})
+	default:
+		return err
+	}
 }
 
 func (h *handlers) book(c fiber.Ctx) error {
