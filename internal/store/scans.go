@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"time"
 )
 
 // Counts are the progress numbers of a scan.
@@ -29,11 +30,27 @@ type ScanRow struct {
 	Message string `json:"message,omitempty"`
 }
 
+// MarkStaleScans finishes scans whose heartbeat is older than age. A live CLI
+// scan updates its heartbeat every second, so it is never touched.
+func (s *Store) MarkStaleScans(ctx context.Context, age time.Duration) (int64, error) {
+	cutoff := time.Now().Add(-age).Unix()
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE scans
+		SET state = 'canceled', finished_at = unixepoch(),
+			message = trim(coalesce(message, '') || ' (прервано)')
+		WHERE state = 'running' AND coalesce(heartbeat_at, started_at) < ?`, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
 // CreateScan inserts a running scan and returns its id.
 func (s *Store) CreateScan(ctx context.Context, rootID int64, mode string) (int64, error) {
 	var id int64
 	err := s.db.QueryRowContext(ctx, `
-		INSERT INTO scans (root_id, mode, state) VALUES (NULLIF(?, 0), ?, 'running')
+		INSERT INTO scans (root_id, mode, state, heartbeat_at)
+		VALUES (NULLIF(?, 0), ?, 'running', unixepoch())
 		RETURNING id`, rootID, mode).Scan(&id)
 	if err != nil {
 		return 0, err
@@ -45,7 +62,7 @@ func (s *Store) CreateScan(ctx context.Context, rootID int64, mode string) (int6
 func (s *Store) UpdateScan(ctx context.Context, id int64, c Counts, message string) error {
 	_, err := s.db.ExecContext(ctx, `
 		UPDATE scans SET files_seen = ?, files_new = ?, files_updated = ?,
-			files_skipped = ?, files_failed = ?, message = ?
+			files_skipped = ?, files_failed = ?, message = ?, heartbeat_at = unixepoch()
 		WHERE id = ?`,
 		c.Seen, c.New, c.Updated, c.Skipped, c.Failed, message, id)
 	return err
@@ -54,7 +71,7 @@ func (s *Store) UpdateScan(ctx context.Context, id int64, c Counts, message stri
 // FinishScan writes the final state and counters.
 func (s *Store) FinishScan(ctx context.Context, id int64, state string, c Counts, message string) error {
 	_, err := s.db.ExecContext(ctx, `
-		UPDATE scans SET state = ?, finished_at = unixepoch(),
+		UPDATE scans SET state = ?, finished_at = unixepoch(), heartbeat_at = unixepoch(),
 			files_seen = ?, files_new = ?, files_updated = ?,
 			files_skipped = ?, files_failed = ?, message = ?
 		WHERE id = ?`,

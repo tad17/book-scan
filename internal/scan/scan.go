@@ -129,6 +129,7 @@ func (j *Job) seen(rel string, size int64) {
 	j.progress.Current = rel
 	j.progress.Bytes += size
 	j.progress.Seen++
+	j.counts.Seen = j.progress.Seen
 }
 
 func (j *Job) touchRoot(root string) {
@@ -275,12 +276,13 @@ func (r *Runner) resolveRoots(ctx context.Context, rootID int64) ([]store.Root, 
 }
 
 type fileJob struct {
-	rootID  int64
-	relPath string
-	absPath string
-	size    int64
-	mtime   int64
-	existed bool
+	rootID     int64
+	relPath    string
+	absPath    string
+	size       int64
+	mtime      int64
+	existed    bool
+	prevStatus int
 }
 
 type result struct {
@@ -469,7 +471,9 @@ func (r *Runner) walkRoot(ctx context.Context, job *Job, root store.Root, snapsh
 		rel = filepath.ToSlash(rel)
 
 		meta, existed := snapshot[store.FileKey{RootID: root.ID, RelPath: rel}]
-		if !full && existed && meta.Size == info.Size() && meta.MTime == info.ModTime().UnixNano() {
+		// Unchanged files are skipped, except ones that failed to parse: a
+		// parser fix should heal them on the next incremental scan.
+		if !full && existed && meta.Status == 0 && meta.Size == info.Size() && meta.MTime == info.ModTime().UnixNano() {
 			job.seen(rel, 0)
 			job.add(store.Counts{Skipped: 1})
 			return send(ctx, results, result{skipID: meta.ID})
@@ -477,12 +481,13 @@ func (r *Runner) walkRoot(ctx context.Context, job *Job, root store.Root, snapsh
 
 		job.seen(rel, info.Size())
 		return send(ctx, files, fileJob{
-			rootID:  root.ID,
-			relPath: rel,
-			absPath: path,
-			size:    info.Size(),
-			mtime:   info.ModTime().UnixNano(),
-			existed: existed,
+			rootID:     root.ID,
+			relPath:    rel,
+			absPath:    path,
+			size:       info.Size(),
+			mtime:      info.ModTime().UnixNano(),
+			existed:    existed,
+			prevStatus: meta.Status,
 		})
 	})
 }
@@ -507,14 +512,21 @@ func send[T any](ctx context.Context, ch chan<- T, v T) error {
 
 func (r *Runner) parseOne(fj fileJob, withHash bool, scanID int64) store.BookRecord {
 	rec := store.BookRecord{
-		RootID:  fj.rootID,
-		RelPath: fj.relPath,
-		Size:    fj.size,
-		MTime:   fj.mtime,
-		ScanID:  scanID,
+		RootID:     fj.rootID,
+		RelPath:    fj.relPath,
+		Size:       fj.size,
+		MTime:      fj.mtime,
+		ScanID:     scanID,
+		PrevStatus: fj.prevStatus,
 	}
 
 	desc, err := fb2.ParseFile(fj.absPath)
+	if err != nil && strings.Contains(err.Error(), "invalid UTF-8") {
+		// Mislabeled windows-1251 is common in old FB2 libraries.
+		if d, retryErr := fb2.ParseFileAs(fj.absPath, "windows-1251"); retryErr == nil {
+			desc, err = d, nil
+		}
+	}
 	if err != nil {
 		if errors.Is(err, fb2.ErrNoDescription) {
 			rec.Status = 1

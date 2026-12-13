@@ -3,6 +3,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -226,6 +227,13 @@ func (h *handlers) cancelScan(c fiber.Ctx) error {
 	}
 	job := h.scans.Job(id)
 	if job == nil {
+		// The scan may be running in another process (CLI). Do not pretend to
+		// stop it; explain instead.
+		if row, err := h.store.Scan(c.Context(), id); err == nil && row.State == "running" {
+			return c.Status(http.StatusConflict).JSON(fiber.Map{
+				"error": "scan is running in another process (stop it in the console)",
+			})
+		}
 		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "scan not found"})
 	}
 
@@ -252,30 +260,75 @@ func (h *handlers) scanEvents(c fiber.Ctx) error {
 	if h.scans == nil {
 		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "scanner is not configured"})
 	}
-	job := h.scans.Job(id)
-	if job == nil {
+
+	// A live job is owned by this process and is cheap to poll.
+	if job := h.scans.Job(id); job != nil {
+		return sse.New(sse.Config{
+			HeartbeatInterval: 10 * time.Second,
+			Handler: func(c fiber.Ctx, stream *sse.Stream) error {
+				ticker := time.NewTicker(300 * time.Millisecond)
+				defer ticker.Stop()
+
+				for {
+					p := job.Snapshot()
+					if err := stream.Event(sse.Event{Data: p}); err != nil {
+						return err
+					}
+					if p.State != "running" {
+						return nil
+					}
+
+					select {
+					case <-stream.Done():
+						return nil
+					case <-ticker.C:
+					}
+				}
+			},
+		})(c)
+	}
+
+	// A scan started by the CLI (or a previous server run) only exists in the
+	// database: stream its persisted counters instead of failing the stream.
+	row, err := h.store.Scan(c.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
 		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "scan not found"})
+	}
+	if err != nil {
+		return err
 	}
 
 	return sse.New(sse.Config{
 		HeartbeatInterval: 10 * time.Second,
 		Handler: func(c fiber.Ctx, stream *sse.Stream) error {
-			ticker := time.NewTicker(300 * time.Millisecond)
+			p := progressFromRow(row)
+			if err := stream.Event(sse.Event{Data: p}); err != nil {
+				return err
+			}
+			if p.State != "running" {
+				return nil
+			}
+
+			ticker := time.NewTicker(time.Second)
 			defer ticker.Stop()
 
 			for {
-				p := job.Snapshot()
+				select {
+				case <-stream.Done():
+					return nil
+				case <-ticker.C:
+				}
+
+				current, err := h.store.Scan(context.Background(), id)
+				if err != nil {
+					return err
+				}
+				p := progressFromRow(current)
 				if err := stream.Event(sse.Event{Data: p}); err != nil {
 					return err
 				}
 				if p.State != "running" {
 					return nil
-				}
-
-				select {
-				case <-stream.Done():
-					return nil
-				case <-ticker.C:
 				}
 			}
 		},
@@ -301,6 +354,11 @@ func progressFromRow(r store.ScanRow) scan.Progress {
 		if p.FinishedAt >= p.StartedAt {
 			p.ElapsedMs = (p.FinishedAt - p.StartedAt) * 1000
 		}
+	}
+	// Rows written by older versions did not persist files_seen; every file is
+	// counted exactly once, so the sum is exact.
+	if p.Seen == 0 {
+		p.Seen = p.New + p.Updated + p.Skipped + p.Failed
 	}
 	if p.ElapsedMs > 0 {
 		p.Rate = p.Seen * 1000 / p.ElapsedMs

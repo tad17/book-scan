@@ -53,7 +53,10 @@
       <button type="submit">Добавить каталог</button>
     </form>
 
-    <p :if="error" class="error">{ error }</p>
+    <p :if="error" class="error">
+      { error }
+      <button class="button small ghost" type="button" :onclick="refresh">Повторить</button>
+    </p>
   </section>
 
   <script>

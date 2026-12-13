@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"golang.org/x/text/encoding/htmlindex"
+	"golang.org/x/text/encoding/unicode"
 )
 
 var (
@@ -126,11 +127,29 @@ type descriptionXML struct {
 	PublishInfo  publishInfo  `xml:"publish-info"`
 }
 
+// ParseAs decodes the document text as charset, ignoring the encoding
+// declaration. Used as a fallback for mislabeled windows-1251 files.
+func ParseAs(r io.Reader, charset string) (*Description, error) {
+	return parse(r, charset)
+}
+
 // Parse reads r until </description> and returns the metadata.
 func Parse(r io.Reader) (*Description, error) {
-	dec := xml.NewDecoder(stripBOM(r))
-	dec.CharsetReader = charsetReader
+	return parse(r, "")
+}
+
+func parse(r io.Reader, override string) (*Description, error) {
+	r = stripBOM(r)
+	if override != "" {
+		r = retag(r, override)
+	}
+
+	dec := xml.NewDecoder(r)
+	// Real-world FB2 files contain bare '&' and unclosed tags. A scanner
+	// should read what it can instead of rejecting the book.
+	dec.Strict = false
 	dec.Entity = xml.HTMLEntity // &nbsp; appears in the wild without a DOCTYPE
+	dec.CharsetReader = charsetReader
 
 	for {
 		tok, err := dec.Token()
@@ -169,6 +188,16 @@ func ParseFile(path string) (*Description, error) {
 	}
 	defer f.Close()
 	return Parse(f)
+}
+
+// ParseFileAs is ParseAs over a file path.
+func ParseFileAs(path, charset string) (*Description, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return ParseAs(f, charset)
 }
 
 func convert(raw *descriptionXML) *Description {
@@ -352,13 +381,61 @@ func trimRight(b *bytes.Buffer) {
 	}
 }
 
-// stripBOM drops a UTF-8 byte order mark without buffering the whole file.
+// stripBOM drops a byte order mark without buffering the whole file. UTF-16
+// files are decoded on the fly: they are rare but real, and encoding/xml only
+// understands UTF-8.
 func stripBOM(r io.Reader) io.Reader {
 	br := bufio.NewReaderSize(r, 4096)
-	if head, err := br.Peek(3); err == nil && bytes.Equal(head, []byte{0xEF, 0xBB, 0xBF}) {
+
+	head, _ := br.Peek(3)
+	if len(head) >= 3 && bytes.Equal(head[:3], []byte{0xEF, 0xBB, 0xBF}) {
 		_, _ = br.Discard(3)
+		return br
+	}
+	if len(head) >= 2 {
+		switch {
+		case head[0] == 0xFF && head[1] == 0xFE:
+			_, _ = br.Discard(2)
+			return unicode.UTF16(unicode.LittleEndian, unicode.IgnoreBOM).NewDecoder().Reader(br)
+		case head[0] == 0xFE && head[1] == 0xFF:
+			_, _ = br.Discard(2)
+			return unicode.UTF16(unicode.BigEndian, unicode.IgnoreBOM).NewDecoder().Reader(br)
+		}
 	}
 	return br
+}
+
+var encodingAttrRE = regexp.MustCompile(`(?i)encoding\s*=\s*("([^"]*)"|'([^']*)')`)
+
+// retag rewrites the encoding in the XML declaration. encoding/xml validates
+// UTF-8 itself and never calls CharsetReader for a file that claims to be
+// UTF-8, so a mislabeled windows-1251 file can only be recovered this way.
+func retag(r io.Reader, charset string) io.Reader {
+	br, ok := r.(*bufio.Reader)
+	if !ok {
+		br = bufio.NewReaderSize(r, 4096)
+	}
+
+	head, err := br.Peek(512)
+	if len(head) == 0 || (err != nil && !errors.Is(err, io.EOF)) {
+		return br
+	}
+
+	end := bytes.Index(head, []byte("?>"))
+	if end < 0 {
+		return br
+	}
+
+	decl := head[:end]
+	if !encodingAttrRE.Match(decl) {
+		return br
+	}
+
+	patched := encodingAttrRE.ReplaceAll(decl, []byte(`encoding="`+charset+`"`))
+	rest := append([]byte(nil), head[end:]...)
+	_, _ = br.Discard(len(head))
+
+	return io.MultiReader(bytes.NewReader(patched), bytes.NewReader(rest), br)
 }
 
 // charsetReader decodes legacy encodings (windows-1251, koi8-r, ...) that

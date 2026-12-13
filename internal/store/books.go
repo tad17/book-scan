@@ -64,6 +64,7 @@ type BookRecord struct {
 	Status         int // 0 ok, 1 no description, 2 parse error
 	Err            string
 	ScanID         int64
+	PrevStatus     int // status before this scan; not persisted
 }
 
 // WriteBooks upserts a batch of books (and their authors, genres, series and
@@ -180,12 +181,23 @@ func (s *Store) WriteBooks(ctx context.Context, items []BookRecord) error {
 	defer addFTS.Close()
 
 	addIssue, err := tx.PrepareContext(ctx, `
-		INSERT INTO scan_issues (scan_id, root_id, rel_path, kind, message)
-		VALUES (?,?,?,?,?)`)
+		INSERT INTO scan_issues (scan_id, root_id, rel_path, kind, message, created_at)
+		VALUES (?,?,?,?,?,unixepoch())
+		ON CONFLICT(root_id, rel_path) DO UPDATE SET
+			scan_id = excluded.scan_id,
+			kind = excluded.kind,
+			message = excluded.message,
+			created_at = excluded.created_at`)
 	if err != nil {
 		return err
 	}
 	defer addIssue.Close()
+
+	clearIssue, err := tx.PrepareContext(ctx, `DELETE FROM scan_issues WHERE root_id = ? AND rel_path = ?`)
+	if err != nil {
+		return err
+	}
+	defer clearIssue.Close()
 
 	for _, b := range items {
 		var seriesID any
@@ -256,6 +268,11 @@ func (s *Store) WriteBooks(ctx context.Context, items []BookRecord) error {
 			if _, err := addIssue.ExecContext(ctx, b.ScanID, b.RootID, b.RelPath, kind, b.Err); err != nil {
 				return err
 			}
+		} else if b.PrevStatus != 0 {
+			// The file is readable again: drop its old issue.
+			if _, err := clearIssue.ExecContext(ctx, b.RootID, b.RelPath); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -311,6 +328,19 @@ func (s *Store) MarkMissing(ctx context.Context, rootIDs []int64, scanID int64) 
 		DELETE FROM books_fts
 		WHERE rowid IN (SELECT id FROM books WHERE missing = 1 AND root_id IN (`+in+`))`,
 		args[:len(rootIDs)]...); err != nil {
+		return 0, err
+	}
+
+	// A file that is gone cannot be a parse problem anymore.
+	missingArgs := make([]any, 0, len(rootIDs)*2)
+	missingArgs = append(missingArgs, args[:len(rootIDs)]...)
+	missingArgs = append(missingArgs, args[:len(rootIDs)]...)
+	if _, err := s.db.ExecContext(ctx, `
+		DELETE FROM scan_issues
+		WHERE root_id IN (`+in+`)
+		  AND rel_path IN (
+			SELECT rel_path FROM books WHERE root_id IN (`+in+`) AND missing = 1
+		  )`, missingArgs...); err != nil {
 		return 0, err
 	}
 

@@ -141,6 +141,31 @@ func serve(args []string) error {
 		}
 	}
 
+	// A scan row left in "running" by a crashed process is stale. A live CLI
+	// scan keeps its heartbeat fresh and is not touched.
+	if n, err := st.MarkStaleScans(context.Background(), 2*time.Minute); err != nil {
+		slog.Warn("cannot mark stale scans", "error", err)
+	} else if n > 0 {
+		slog.Info("marked stale scans as canceled", "count", n)
+	}
+
+	janitorCtx, stopJanitor := context.WithCancel(context.Background())
+	defer stopJanitor()
+	go func() {
+		ticker := time.NewTicker(60 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-janitorCtx.Done():
+				return
+			case <-ticker.C:
+				if _, err := st.MarkStaleScans(context.Background(), 2*time.Minute); err != nil {
+					slog.Warn("scan janitor", "error", err)
+				}
+			}
+		}
+	}()
+
 	ui, built := webui.FS()
 	if f.uiDir != "" {
 		ui, built = os.DirFS(f.uiDir), true

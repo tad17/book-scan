@@ -56,7 +56,10 @@
       <button class="button ghost" type="button" :onclick="cancel">Остановить</button>
     </p>
 
-    <p class="error" :if="error">{ error }</p>
+    <p class="error" :if="error">
+      { error }
+      <button class="button small ghost" type="button" :onclick="retry">Повторить</button>
+    </p>
   </section>
 
   <section class="panel" :if="issues.length">
@@ -93,8 +96,15 @@
     this.lastLabel = ''
     this.issues = []
     this.source = null
+    this.poller = null
 
     async mounted() {
+      await this.load()
+      await this.restoreLast()
+    }
+
+    async retry() {
+      this.update({ error: '' })
       await this.load()
       await this.restoreLast()
     }
@@ -172,6 +182,7 @@
     }
 
     async launch(body) {
+      this.clearPoller()
       if (this.source) {
         this.source.close()
         this.source = null
@@ -187,6 +198,7 @@
     }
 
     follow(scanId) {
+      this.clearPoller()
       const es = new EventSource(`/api/scans/${scanId}/events`)
       this.source = es
 
@@ -204,8 +216,34 @@
       es.onerror = () => {
         es.close()
         this.source = null
-        this.update({ error: 'Соединение с прогрессом прервано', running: false })
+        // EventSource gives up on a proxy hiccup; fall back to plain polling.
+        this.poll(scanId)
       }
+    }
+
+    clearPoller() {
+      if (this.poller) {
+        clearInterval(this.poller)
+        this.poller = null
+      }
+    }
+
+    poll(scanId) {
+      this.clearPoller()
+      this.poller = setInterval(async () => {
+        try {
+          const p = await getJSON('/api/scans/' + scanId)
+          this.update(this.view(p))
+          if (p.state !== 'running') {
+            this.clearPoller()
+            this.update({ lastLabel: 'последний скан: ' + this.stamp(p) })
+            this.load()
+          }
+        } catch (e) {
+          this.clearPoller()
+          this.update({ error: 'Соединение с прогрессом прервано', running: false })
+        }
+      }, 2000)
     }
 
     async cancel() {

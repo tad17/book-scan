@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"golang.org/x/text/encoding/charmap"
+	"golang.org/x/text/encoding/unicode"
 )
 
 const bodyXML = `<?xml version="1.0" encoding="windows-1251"?>
@@ -143,6 +144,57 @@ func TestParseUnsupportedCharset(t *testing.T) {
 	xml := strings.Replace(bodyXML, `windows-1251`, `x-unknown-enc`, 1)
 	if _, err := Parse(strings.NewReader(xml)); err == nil {
 		t.Fatal("expected error for unsupported charset")
+	}
+}
+
+func TestParseLooseAmpersand(t *testing.T) {
+	xml := `<?xml version="1.0" encoding="utf-8"?>
+<FictionBook><description><title-info>
+  <book-title>A & B</book-title>
+  <author><first-name>Иван</first-name></author>
+</title-info></description></FictionBook>`
+
+	d, err := Parse(strings.NewReader(xml))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if d.Title != "A & B" {
+		t.Errorf("title = %q", d.Title)
+	}
+}
+
+func TestParseAsMislabeledCP1251(t *testing.T) {
+	// The file says utf-8 but is actually windows-1251: Parse fails, ParseAs
+	// recovers it.
+	data := encodeCP1251(t, strings.Replace(bodyXML, "windows-1251", "utf-8", 1))
+
+	if _, err := Parse(bytes.NewReader(data)); err == nil {
+		t.Fatal("expected invalid UTF-8 error")
+	}
+
+	d, err := ParseAs(bytes.NewReader(data), "windows-1251")
+	if err != nil {
+		t.Fatalf("ParseAs: %v", err)
+	}
+	if got, want := d.Authors[0].Display(), "Лев Николаевич Толстой"; got != want {
+		t.Errorf("author = %q, want %q", got, want)
+	}
+}
+
+func TestParseUTF16BOM(t *testing.T) {
+	xml := strings.Replace(bodyXML, "windows-1251", "utf-8", 1)
+	enc := unicode.UTF16(unicode.LittleEndian, unicode.UseBOM).NewEncoder()
+	data, err := enc.Bytes([]byte(xml))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	d, err := Parse(bytes.NewReader(data))
+	if err != nil {
+		t.Fatalf("Parse UTF-16: %v", err)
+	}
+	if got, want := d.Authors[0].Display(), "Лев Николаевич Толстой"; got != want {
+		t.Errorf("author = %q, want %q", got, want)
 	}
 }
 

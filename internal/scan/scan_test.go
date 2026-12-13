@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/text/encoding/charmap"
+
 	"github.com/tad17/book-scan/internal/store"
 )
 
@@ -98,6 +100,15 @@ func TestScanPipeline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
+	row, err := st.Scan(ctx, p.ScanID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row.Seen != 3 || row.New != 2 || row.Failed != 1 {
+		t.Errorf("persisted scan row = %+v", row)
+	}
+
 	if stats.Books != 2 || stats.Authors != 1 || stats.Series != 1 {
 		t.Errorf("stats = %+v", stats)
 	}
@@ -119,13 +130,19 @@ func TestScanPipeline(t *testing.T) {
 		t.Errorf("fts title matches = %d, want 1", n)
 	}
 
-	// Second pass: everything unchanged, nothing re-parsed.
+	// Second pass: good files unchanged, the broken file is retried (a parser
+	// fix must be able to heal previously failed files).
 	p = runScan(t, runner, Request{RootID: root.ID})
 	if p.State != "done" {
 		t.Fatalf("second scan state = %q (%s)", p.State, p.Error)
 	}
-	if p.Skipped != 3 || p.New != 0 || p.Updated != 0 || p.Failed != 0 {
+	if p.Skipped != 2 || p.New != 0 || p.Updated != 0 || p.Failed != 1 {
 		t.Errorf("second pass progress = %+v", p)
+	}
+	if stats, err := st.Stats(ctx); err != nil {
+		t.Fatal(err)
+	} else if stats.Issues != 1 {
+		t.Errorf("issues = %d, want 1 (one row per file)", stats.Issues)
 	}
 
 	// Touch one file: it must be re-parsed, the others skipped.
@@ -136,7 +153,7 @@ func TestScanPipeline(t *testing.T) {
 	}
 
 	p = runScan(t, runner, Request{RootID: root.ID})
-	if p.Updated != 1 || p.Skipped != 2 {
+	if p.Updated != 1 || p.Skipped != 1 || p.Failed != 1 {
 		t.Errorf("touch pass progress = %+v", p)
 	}
 
@@ -165,6 +182,41 @@ func TestScanPipeline(t *testing.T) {
 	p = runScan(t, runner, Request{RootID: root.ID, Full: true})
 	if p.Updated != 1 || p.Failed != 1 || p.Skipped != 0 {
 		t.Errorf("full pass progress = %+v", p)
+	}
+}
+
+func TestScanRecoversMislabeledCP1251(t *testing.T) {
+	st := newStore(t)
+	ctx := context.Background()
+
+	dir := t.TempDir()
+	// The declaration says utf-8, the bytes are windows-1251.
+	utf8XML := fb2File("Преступление и наказание", "Фёдор Достоевский", "prose_rus_classic", "")
+	cp1251, err := charmap.Windows1251.NewEncoder().Bytes([]byte(utf8XML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "mislabeled.fb2"), cp1251, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	root, err := st.AddRoot(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	runner := New(st, Config{Workers: 1, Batch: 10})
+	p := runScan(t, runner, Request{RootID: root.ID})
+	if p.State != "done" || p.New != 1 || p.Failed != 0 {
+		t.Fatalf("progress = %+v", p)
+	}
+
+	var title string
+	if err := st.DB().QueryRow(`SELECT title FROM books`).Scan(&title); err != nil {
+		t.Fatal(err)
+	}
+	if title != "Преступление и наказание" {
+		t.Errorf("title = %q", title)
 	}
 }
 
