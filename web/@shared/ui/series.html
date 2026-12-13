@@ -1,0 +1,201 @@
+<!doctype dhtml lib>
+
+<script>
+  import { getJSON } from 'api'
+  import { num, plural } from 'format'
+</script>
+
+<section :is="series-app">
+
+  <section class="hero" :if="!seriesId">
+    <h1>Серии</h1>
+    <p>Циклы и серии книг в библиотеке. Пробелы в нумерации появятся позже.</p>
+  </section>
+
+  <template :if="!seriesId">
+    <form class="toolbar" :onsubmit="search">
+      <div class="row">
+        <input type="search" name="q" value="{ q }" placeholder="Название серии…" aria-label="Поиск серии">
+        <button class="button" type="submit">Найти</button>
+        <a class="button ghost" href="/series/" :if="q">Сбросить</a>
+      </div>
+    </form>
+
+    <div class="catalog-head">
+      <p class="muted">{ totalText }</p>
+    </div>
+
+    <div class="people" :if="items.length">
+      <a :each="s in items" href="{ '/series/?id=' + s.id }">
+        <span>{ s.title }</span>
+        <small>{ s.countText }</small>
+      </a>
+    </div>
+
+    <div class="empty" :if="!items.length && !loading">
+      <h3>Серии не найдены</h3>
+      <p :if="q">Попробуйте другое название.</p>
+      <p :else>В библиотеке пока нет книг с сериями.</p>
+    </div>
+
+    <p :if="next">
+      <button class="button ghost" type="button" :onclick="more" :disabled="loading">
+        { loading ? 'Загружаю…' : 'Показать ещё' }
+      </button>
+    </p>
+  </template>
+
+  <template :if="seriesId">
+    <p class="muted"><a href="/series/">← Все серии</a></p>
+
+    <section class="hero">
+      <h1>{ seriesTitle }</h1>
+      <p>{ seriesCountText }</p>
+    </section>
+
+    <ul class="dup-list" :if="books.length">
+      <li :each="b in books">
+        <div class="dup-thumb" --h="{ b.hue }">
+          <img :if="b.hasCover" src="{ '/api/books/' + b.id + '/cover?w=120' }"
+            alt="" loading="lazy" decoding="async">
+        </div>
+        <div class="dup-meta">
+          <a href="{ '/book/?id=' + b.id }">{ b.title }</a>
+          <small class="muted" :if="b.metaLine">{ b.metaLine }</small>
+        </div>
+      </li>
+    </ul>
+
+    <p :if="books.length < seriesBooksCount">
+      <button class="button ghost" type="button" :onclick="moreBooks" :disabled="loading">
+        { loading ? 'Загружаю…' : 'Показать ещё' }
+      </button>
+    </p>
+  </template>
+
+  <p class="error" :if="error">{ error }</p>
+
+  <script>
+    const mapSeries = s => ({
+      ...s,
+      countText: `${num(s.books)} ${plural(s.books, 'книга', 'книги', 'книг')}`,
+    })
+
+    const mapBook = b => ({
+      ...b,
+      metaLine: [
+        b.seriesNo ? '№ ' + b.seriesNo : '',
+        b.year,
+        (b.authors ?? []).join(', '),
+      ].filter(Boolean).join(' · '),
+    })
+
+    this.seriesId = 0
+    this.q = ''
+    this.items = []
+    this.total = 0
+    this.offset = 0
+    this.limit = 60
+    this.next = false
+    this.totalText = ''
+    this.loading = false
+    this.error = ''
+    this.seriesTitle = ''
+    this.seriesCountText = ''
+    this.seriesBooksCount = 0
+    this.books = []
+
+    async mounted() {
+      const params = new URLSearchParams(location.search)
+      const q = params.get('q') ?? ''
+      const id = Number(params.get('id'))
+
+      this.update({ q })
+      if (id) {
+        this.update({ seriesId: id })
+        await this.loadSeries()
+      } else {
+        await this.loadList(true)
+      }
+    }
+
+    async loadList(reset) {
+      const offset = reset ? 0 : this.offset
+      this.update({ loading: true, error: '' })
+
+      try {
+        const res = await getJSON(
+          `/api/series?q=${encodeURIComponent(this.q)}&limit=${this.limit}&offset=${offset}`,
+        )
+        const items = (res.items ?? []).map(mapSeries)
+        const total = res.total ?? 0
+        const listed = offset + items.length
+
+        this.update({
+          items: reset ? items : [...this.items, ...items],
+          total,
+          offset: listed,
+          next: listed < total,
+          totalText: `${num(total)} ${plural(total, 'серия', 'серии', 'серий')}`,
+          loading: false,
+        })
+
+        if (reset) {
+          const q = this.q.trim()
+          history.replaceState(null, '', '/series/' + (q ? '?q=' + encodeURIComponent(q) : ''))
+        }
+      } catch (e) {
+        this.update({ loading: false, error: 'Не удалось загрузить серии: ' + e.message })
+      }
+    }
+
+    async search(event) {
+      event?.preventDefault?.()
+      const value = this.root.querySelector('input[name="q"]')?.value ?? ''
+      this.update({ q: value.trim() })
+      await this.loadList(true)
+    }
+
+    async more() {
+      if (this.loading || !this.next) return
+      await this.loadList(false)
+    }
+
+    async loadSeries() {
+      this.update({ loading: true, error: '' })
+      try {
+        const [info, page] = await Promise.all([
+          getJSON('/api/series/' + this.seriesId),
+          getJSON('/api/series/' + this.seriesId + '/books?limit=200&offset=0'),
+        ])
+        const items = (page.items ?? []).map(mapBook)
+        this.update({
+          seriesTitle: info.title,
+          seriesCountText: `${num(info.books)} ${plural(info.books, 'книга', 'книги', 'книг')} в серии`,
+          seriesBooksCount: info.books ?? 0,
+          books: items,
+          loading: false,
+        })
+      } catch (e) {
+        this.update({ loading: false, error: 'Не удалось загрузить серию: ' + e.message })
+      }
+    }
+
+    async moreBooks() {
+      if (this.loading || this.books.length >= this.seriesBooksCount) return
+      this.update({ loading: true })
+      try {
+        const page = await getJSON(
+          `/api/series/${this.seriesId}/books?limit=200&offset=${this.books.length}`,
+        )
+        this.update({
+          books: [...this.books, ...(page.items ?? []).map(mapBook)],
+          loading: false,
+        })
+      } catch (e) {
+        this.update({ loading: false, error: 'Не удалось загрузить книги: ' + e.message })
+      }
+    }
+  </script>
+
+</section>

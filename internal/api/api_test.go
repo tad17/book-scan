@@ -490,6 +490,78 @@ func TestCoverEndpoint(t *testing.T) {
 	}
 }
 
+func TestPeopleEndpoints(t *testing.T) {
+	app, st := newApp(t)
+	ctx := context.Background()
+	dir := t.TempDir()
+
+	root, err := st.AddRoot(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.WriteBooks(ctx, []store.BookRecord{{
+		RootID: root.ID, RelPath: "war.fb2", Size: 10, MTime: 1, ScanID: 1,
+		Title: "Война и мир", Year: "1869", Lang: "ru",
+		Series: "Война и мир", SeriesNo: "1", SeriesSort: 1,
+		Authors: []string{"Лев Толстой"}, Genres: []string{"prose_classic"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	resp := request(t, app, http.MethodGet, "/api/authors?q=толст", "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("authors status = %d", resp.StatusCode)
+	}
+	var authors struct {
+		Items []store.AuthorInfo `json:"items"`
+		Total int64              `json:"total"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&authors); err != nil {
+		t.Fatal(err)
+	}
+	if authors.Total != 1 || len(authors.Items) != 1 || authors.Items[0].Books != 1 {
+		t.Fatalf("authors = %+v", authors)
+	}
+	authorID := authors.Items[0].ID
+
+	resp = request(t, app, http.MethodGet, "/api/authors/"+itoa(authorID)+"/books?sort=year", "")
+	var page store.BookPage
+	if err := json.NewDecoder(resp.Body).Decode(&page); err != nil {
+		t.Fatal(err)
+	}
+	if page.Total != 1 || len(page.Items) != 1 {
+		t.Errorf("author books = %+v", page)
+	}
+
+	resp = request(t, app, http.MethodGet, "/api/series?q=война", "")
+	var series struct {
+		Items []store.SeriesInfo `json:"items"`
+		Total int64              `json:"total"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&series); err != nil {
+		t.Fatal(err)
+	}
+	if series.Total != 1 || len(series.Items) != 1 {
+		t.Fatalf("series = %+v", series)
+	}
+
+	resp = request(t, app, http.MethodGet, "/api/series/"+itoa(series.Items[0].ID)+"/books", "")
+	var books struct {
+		Items []store.BookItem `json:"items"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&books); err != nil {
+		t.Fatal(err)
+	}
+	if len(books.Items) != 1 || books.Items[0].Title != "Война и мир" {
+		t.Errorf("series books = %+v", books.Items)
+	}
+
+	resp = request(t, app, http.MethodGet, "/api/authors/999999", "")
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("missing author status = %d, want 404", resp.StatusCode)
+	}
+}
+
 func TestQuarantineEndpoints(t *testing.T) {
 	app, st := newApp(t)
 	ctx := context.Background()

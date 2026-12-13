@@ -29,12 +29,18 @@
 
       <div class="stack">
         <h1>{ book.title }</h1>
-        <p class="muted" :if="authorsText">{ authorsText }</p>
+        <p class="muted" :if="authorRefs.length">
+          <span :each="a, i in authorRefs"><a href="{ '/authors/?id=' + a.id }">{ a.name }</a><template :if="i < authorRefs.length - 1">, </template></span>
+        </p>
+        <p class="muted" :if="!authorRefs.length && authorsText">{ authorsText }</p>
 
         <dl class="facts">
           <template :if="book.series">
             <dt>Серия</dt>
-            <dd>{ seriesLabel }</dd>
+            <dd>
+              <a :if="book.seriesId" href="{ '/series/?id=' + book.seriesId }">{ seriesLabel }</a>
+              <span :else>{ seriesLabel }</span>
+            </dd>
           </template>
           <template :if="book.year">
             <dt>Год</dt>
@@ -106,6 +112,7 @@
     this.actionError = ''
     this.tagError = ''
     this.authorsText = ''
+    this.authorRefs = []
     this.seriesLabel = ''
     this.genresText = ''
     this.sizeText = ''
@@ -124,6 +131,7 @@
         this.update({
           book: { ...book, tags: book.tags ?? [] },
           authorsText: (book.authors ?? []).join(', '),
+          authorRefs: book.authorRefs ?? [],
           seriesLabel: book.series
             ? book.series + (book.seriesNo ? ' · ' + book.seriesNo : '')
             : '',

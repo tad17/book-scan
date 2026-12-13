@@ -1,0 +1,198 @@
+<!doctype dhtml lib>
+
+<script>
+  import { getJSON } from 'api'
+  import { num, plural } from 'format'
+</script>
+
+<section :is="authors-app">
+
+  <section class="hero" :if="!authorId">
+    <h1>Авторы</h1>
+    <p>Все авторы библиотеки с количеством книг. Поиск не зависит от регистра.</p>
+  </section>
+
+  <template :if="!authorId">
+    <form class="toolbar" :onsubmit="search">
+      <div class="row">
+        <input type="search" name="q" value="{ q }" placeholder="Имя автора…" aria-label="Поиск автора">
+        <button class="button" type="submit">Найти</button>
+        <a class="button ghost" href="/authors/" :if="q">Сбросить</a>
+      </div>
+    </form>
+
+    <div class="catalog-head">
+      <p class="muted">{ totalText }</p>
+    </div>
+
+    <div class="people" :if="items.length">
+      <a :each="a in items" href="{ '/authors/?id=' + a.id }">
+        <span>{ a.name }</span>
+        <small>{ a.countText }</small>
+      </a>
+    </div>
+
+    <div class="empty" :if="!items.length && !loading">
+      <h3>Авторы не найдены</h3>
+      <p :if="q">Попробуйте другое имя.</p>
+      <p :else>В библиотеке пока нет книг.</p>
+    </div>
+
+    <p :if="next">
+      <button class="button ghost" type="button" :onclick="more" :disabled="loading">
+        { loading ? 'Загружаю…' : 'Показать ещё' }
+      </button>
+    </p>
+  </template>
+
+  <template :if="authorId">
+    <p class="muted"><a href="/authors/">← Все авторы</a></p>
+
+    <section class="hero">
+      <h1>{ authorName }</h1>
+      <p>{ authorCountText }</p>
+    </section>
+
+    <ul class="dup-list" :if="books.length">
+      <li :each="b in books">
+        <div class="dup-thumb" --h="{ b.hue }">
+          <img :if="b.hasCover" src="{ '/api/books/' + b.id + '/cover?w=120' }"
+            alt="" loading="lazy" decoding="async">
+        </div>
+        <div class="dup-meta">
+          <a href="{ '/book/?id=' + b.id }">{ b.title }</a>
+          <small class="muted" :if="b.metaLine">{ b.metaLine }</small>
+        </div>
+      </li>
+    </ul>
+
+    <p :if="nextCursor">
+      <button class="button ghost" type="button" :onclick="moreBooks" :disabled="loading">
+        { loading ? 'Загружаю…' : 'Показать ещё' }
+      </button>
+    </p>
+  </template>
+
+  <p class="error" :if="error">{ error }</p>
+
+  <script>
+    const mapAuthor = a => ({
+      ...a,
+      countText: `${num(a.books)} ${plural(a.books, 'книга', 'книги', 'книг')}`,
+    })
+
+    const mapBook = b => ({
+      ...b,
+      metaLine: [b.year, b.series ? (b.seriesNo ? b.series + ' № ' + b.seriesNo : b.series) : '']
+        .filter(Boolean).join(' · '),
+    })
+
+    this.authorId = 0
+    this.q = ''
+    this.items = []
+    this.total = 0
+    this.offset = 0
+    this.limit = 60
+    this.next = false
+    this.totalText = ''
+    this.loading = false
+    this.error = ''
+    this.authorName = ''
+    this.authorCountText = ''
+    this.books = []
+    this.nextCursor = ''
+
+    async mounted() {
+      const params = new URLSearchParams(location.search)
+      const q = params.get('q') ?? ''
+      const id = Number(params.get('id'))
+
+      this.update({ q })
+      if (id) {
+        this.update({ authorId: id })
+        await this.loadAuthor()
+      } else {
+        await this.loadList(true)
+      }
+    }
+
+    async loadList(reset) {
+      const offset = reset ? 0 : this.offset
+      this.update({ loading: true, error: '' })
+
+      try {
+        const res = await getJSON(
+          `/api/authors?q=${encodeURIComponent(this.q)}&limit=${this.limit}&offset=${offset}`,
+        )
+        const items = (res.items ?? []).map(mapAuthor)
+        const total = res.total ?? 0
+        const listed = offset + items.length
+
+        this.update({
+          items: reset ? items : [...this.items, ...items],
+          total,
+          offset: listed,
+          next: listed < total,
+          totalText: `${num(total)} ${plural(total, 'автор', 'автора', 'авторов')}`,
+          loading: false,
+        })
+
+        if (reset) {
+          const q = this.q.trim()
+          history.replaceState(null, '', '/authors/' + (q ? '?q=' + encodeURIComponent(q) : ''))
+        }
+      } catch (e) {
+        this.update({ loading: false, error: 'Не удалось загрузить авторов: ' + e.message })
+      }
+    }
+
+    async search(event) {
+      event?.preventDefault?.()
+      const value = this.root.querySelector('input[name="q"]')?.value ?? ''
+      this.update({ q: value.trim() })
+      await this.loadList(true)
+    }
+
+    async more() {
+      if (this.loading || !this.next) return
+      await this.loadList(false)
+    }
+
+    async loadAuthor() {
+      this.update({ loading: true, error: '' })
+      try {
+        const [author, page] = await Promise.all([
+          getJSON('/api/authors/' + this.authorId),
+          getJSON(`/api/authors/${this.authorId}/books?sort=year&limit=24`),
+        ])
+        this.update({
+          authorName: author.name,
+          authorCountText: `${num(author.books)} ${plural(author.books, 'книга', 'книги', 'книг')}`,
+          books: (page.items ?? []).map(mapBook),
+          nextCursor: page.next ?? '',
+          loading: false,
+        })
+      } catch (e) {
+        this.update({ loading: false, error: 'Не удалось загрузить автора: ' + e.message })
+      }
+    }
+
+    async moreBooks() {
+      if (this.loading || !this.nextCursor) return
+      this.update({ loading: true })
+      try {
+        const page = await getJSON(
+          `/api/authors/${this.authorId}/books?sort=year&limit=24&cursor=${encodeURIComponent(this.nextCursor)}`,
+        )
+        this.update({
+          books: [...this.books, ...(page.items ?? []).map(mapBook)],
+          nextCursor: page.next ?? '',
+          loading: false,
+        })
+      } catch (e) {
+        this.update({ loading: false, error: 'Не удалось загрузить книги: ' + e.message })
+      }
+    }
+  </script>
+
+</section>

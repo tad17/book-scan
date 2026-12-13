@@ -392,6 +392,38 @@
     font-weight: 600;
   }
 
+  /* ---- people / series indexes ---- */
+  .people {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr));
+    gap: 0 1.5rem;
+  }
+
+  .people a {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: 0.5rem 0;
+    border-bottom: 1px dashed var(--line);
+  }
+
+  .people a span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .people a small {
+    color: var(--muted);
+    font-size: var(--text-xs);
+    white-space: nowrap;
+  }
+
+  .people a:hover span {
+    color: var(--accent);
+  }
+
   .dialog-body.single {
     grid-template-columns: 1fr;
   }
@@ -543,6 +575,42 @@
       position: fixed;
       inset: 4.2rem 1rem auto auto;
     }
+  }
+
+  .more {
+    anchor-name: --more-button;
+  }
+
+  #more-menu {
+    position-anchor: --more-button;
+    position-area: bottom span-left;
+    margin-top: 0.45rem;
+    min-width: 11rem;
+  }
+
+  @supports not (anchor-name: --more-button) {
+    #more-menu {
+      position: fixed;
+      inset: 4.2rem auto auto 1rem;
+    }
+  }
+
+  .menu a {
+    display: block;
+    padding: 0.45rem 0.6rem;
+    border-radius: var(--radius-sm);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+  }
+
+  .menu a:hover {
+    background: var(--surface-2);
+    color: var(--ink);
+  }
+
+  .menu a[aria-current="page"] {
+    color: var(--ink);
+    font-weight: 600;
   }
 
   @keyframes pop-in {

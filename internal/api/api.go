@@ -94,6 +94,12 @@ func New(opts Options) *fiber.App {
 	api.Post("/books/:id/tags", h.addTag)
 	api.Delete("/books/:id/tags/:tagId", h.removeTag)
 	api.Get("/facets", h.facets)
+	api.Get("/authors", h.authors)
+	api.Get("/authors/:id", h.author)
+	api.Get("/authors/:id/books", h.authorBooks)
+	api.Get("/series", h.seriesList)
+	api.Get("/series/:id", h.seriesByID)
+	api.Get("/series/:id/books", h.seriesBooks)
 	api.Get("/duplicates", h.duplicates)
 	api.Post("/duplicates/quarantine", h.quarantineGroup)
 	api.Post("/duplicates/quarantine-all", h.quarantineAll)
@@ -400,6 +406,93 @@ func (h *handlers) facets(c fiber.Ctx) error {
 		return err
 	}
 	return c.JSON(facets)
+}
+
+func (h *handlers) authors(c fiber.Ctx) error {
+	limit, _ := strconv.Atoi(c.Query("limit", "50"))
+	offset, _ := strconv.Atoi(c.Query("offset", "0"))
+
+	items, total, err := h.store.Authors(c.Context(), c.Query("q"), limit, offset)
+	if err != nil {
+		return err
+	}
+	return c.JSON(fiber.Map{"items": items, "total": total})
+}
+
+func (h *handlers) author(c fiber.Ctx) error {
+	id, err := strconv.ParseInt(c.Params("id"), 10, 64)
+	if err != nil {
+		return badRequest("invalid id")
+	}
+	a, err := h.store.AuthorByID(c.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "author not found"})
+	}
+	if err != nil {
+		return err
+	}
+	return c.JSON(a)
+}
+
+func (h *handlers) authorBooks(c fiber.Ctx) error {
+	id, err := strconv.ParseInt(c.Params("id"), 10, 64)
+	if err != nil {
+		return badRequest("invalid id")
+	}
+
+	f := parseBookFilter(c)
+	f.AuthorID = id
+	f.Query = ""
+	if c.Query("sort") == "" {
+		f.Sort = "year"
+	}
+
+	page, err := h.store.ListBooks(c.Context(), f)
+	if err != nil {
+		return err
+	}
+	return c.JSON(page)
+}
+
+func (h *handlers) seriesList(c fiber.Ctx) error {
+	limit, _ := strconv.Atoi(c.Query("limit", "50"))
+	offset, _ := strconv.Atoi(c.Query("offset", "0"))
+
+	items, total, err := h.store.SeriesList(c.Context(), c.Query("q"), limit, offset)
+	if err != nil {
+		return err
+	}
+	return c.JSON(fiber.Map{"items": items, "total": total})
+}
+
+func (h *handlers) seriesByID(c fiber.Ctx) error {
+	id, err := strconv.ParseInt(c.Params("id"), 10, 64)
+	if err != nil {
+		return badRequest("invalid id")
+	}
+	info, err := h.store.SeriesByID(c.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "series not found"})
+	}
+	if err != nil {
+		return err
+	}
+	return c.JSON(info)
+}
+
+func (h *handlers) seriesBooks(c fiber.Ctx) error {
+	id, err := strconv.ParseInt(c.Params("id"), 10, 64)
+	if err != nil {
+		return badRequest("invalid id")
+	}
+	limit, _ := strconv.Atoi(c.Query("limit", "200"))
+	offset, _ := strconv.Atoi(c.Query("offset", "0"))
+
+	items, err := h.store.SeriesBooks(c.Context(), id, limit, offset)
+	if err != nil {
+		return err
+	}
+	return c.JSON(fiber.Map{"items": items})
 }
 
 func (h *handlers) duplicates(c fiber.Ctx) error {

@@ -171,7 +171,7 @@ func (s *Store) GetBook(ctx context.Context, id int64) (Book, error) {
 			coalesce(s.title,''), coalesce(b.series_no,''),
 			b.cover_binary_id IS NOT NULL AND b.cover_binary_id <> '' AND b.cover_state <> 2,
 			coalesce(b.annotation,''), coalesce(b.publisher,''), coalesce(b.isbn,''),
-			coalesce(b.document_id,''), b.rel_path, r.path, b.mtime_ns,
+			coalesce(b.document_id,''), coalesce(b.series_id,0), b.rel_path, r.path, b.mtime_ns,
 			b.first_seen_at, b.last_seen_at
 		FROM books b
 		JOIN roots r ON r.id = b.root_id
@@ -180,7 +180,7 @@ func (s *Store) GetBook(ctx context.Context, id int64) (Book, error) {
 		&b.ID, &b.Title, &b.Year, &b.Lang, &b.Size, &missing,
 		&b.Series, &b.SeriesNo, &hasCover,
 		&b.Annotation, &b.Publisher, &b.ISBN, &b.DocumentID,
-		&relPath, &rootPath, &b.MTime, &b.FirstSeenAt, &b.LastSeenAt,
+		&b.SeriesID, &relPath, &rootPath, &b.MTime, &b.FirstSeenAt, &b.LastSeenAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Book{}, ErrNotFound
@@ -203,6 +203,10 @@ func (s *Store) GetBook(ctx context.Context, id int64) (Book, error) {
 	}
 	b.Authors = items[0].Authors
 	b.Genres = items[0].Genres
+
+	if refs, err := s.authorRefs(ctx, id); err == nil {
+		b.AuthorRefs = refs
+	}
 
 	// Genre codes are for filters; the card shows human titles.
 	if titles, err := s.genreTitles(ctx, id); err == nil {
@@ -242,19 +246,21 @@ func (s *Store) genreTitles(ctx context.Context, bookID int64) ([]string, error)
 // Book is the detail view.
 type Book struct {
 	BookItem
-	Annotation  string   `json:"annotation,omitempty"`
-	Publisher   string   `json:"publisher,omitempty"`
-	ISBN        string   `json:"isbn,omitempty"`
-	DocumentID  string   `json:"documentId,omitempty"`
-	RelPath     string   `json:"relPath"`
-	RootPath    string   `json:"rootPath"`
-	AbsPath     string   `json:"path"`
-	LangTitle   string   `json:"langTitle,omitempty"`
-	GenreTitles []string `json:"genreTitles,omitempty"`
-	MTime       int64    `json:"mtime"`
-	FirstSeenAt int64    `json:"firstSeenAt"`
-	LastSeenAt  int64    `json:"lastSeenAt"`
-	Tags        []Tag    `json:"tags"`
+	Annotation  string      `json:"annotation,omitempty"`
+	Publisher   string      `json:"publisher,omitempty"`
+	ISBN        string      `json:"isbn,omitempty"`
+	DocumentID  string      `json:"documentId,omitempty"`
+	RelPath     string      `json:"relPath"`
+	RootPath    string      `json:"rootPath"`
+	AbsPath     string      `json:"path"`
+	LangTitle   string      `json:"langTitle,omitempty"`
+	GenreTitles []string    `json:"genreTitles,omitempty"`
+	SeriesID    int64       `json:"seriesId,omitempty"`
+	AuthorRefs  []AuthorRef `json:"authorRefs,omitempty"`
+	MTime       int64       `json:"mtime"`
+	FirstSeenAt int64       `json:"firstSeenAt"`
+	LastSeenAt  int64       `json:"lastSeenAt"`
+	Tags        []Tag       `json:"tags"`
 }
 
 // Facets returns counters for the current filter state. Each dimension is

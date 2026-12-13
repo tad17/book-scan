@@ -390,6 +390,61 @@ func TestDuplicateTotals(t *testing.T) {
 	}
 }
 
+func TestAuthorsAndSeries(t *testing.T) {
+	st, _ := seed(t)
+	ctx := context.Background()
+
+	authors, total, err := st.Authors(ctx, "толст", 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 1 || len(authors) != 1 || authors[0].Books != 2 {
+		t.Errorf("authors = %+v, total=%d", authors, total)
+	}
+
+	all, total, err := st.Authors(ctx, "", 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 2 || len(all) != 2 || all[0].Books < all[1].Books {
+		t.Errorf("all authors = %+v, total=%d", all, total)
+	}
+
+	author, err := st.AuthorByID(ctx, authors[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if author.Name != "Лев Толстой" || author.Books != 2 {
+		t.Errorf("author = %+v", author)
+	}
+
+	series, total, err := st.SeriesList(ctx, "война", 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 1 || len(series) != 1 || series[0].Books != 1 {
+		t.Errorf("series = %+v, total=%d", series, total)
+	}
+
+	books, err := st.SeriesBooks(ctx, series[0].ID, 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(books) != 1 || books[0].Title != "Война и мир" {
+		t.Errorf("series books = %+v", books)
+	}
+
+	// Book detail links back to the series and authors.
+	page, _ := st.ListBooks(ctx, BookFilter{Query: "война"})
+	book, err := st.GetBook(ctx, page.Items[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if book.SeriesID == 0 || len(book.AuthorRefs) != 1 || book.AuthorRefs[0].ID == 0 {
+		t.Errorf("book links = series %d, authors %+v", book.SeriesID, book.AuthorRefs)
+	}
+}
+
 func TestBackfillYears(t *testing.T) {
 	st, _ := seed(t)
 	ctx := context.Background()
